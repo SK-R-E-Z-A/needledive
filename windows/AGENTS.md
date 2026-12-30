@@ -4,7 +4,7 @@ The primary implementation is [rust-app/](rust-app/README.md). The Python/Tk pro
 
 - Entry — `rust-app/src/main.rs`; UI, setup screen, corner orb, background mode, wake/continuous loops, and workflow — `rust-app/src/app.rs`.
 - Capture (endpointing, high-pass/loudness preprocessing, native-rate WAV) — `audio.rs`; Cactus runner, filler stripping, fuzzy wake-word matching, routing, routines, speech language/keyword args — `cactus.rs`; screen OCR — `screen.rs` and `screen.ps1`.
-- Windows actions, open-window matching, music-service opening, form filling, and UI Automation — `actions.rs` and `uia.ps1`; personal profile store and form-field matching — `profile.rs` (`data/profile.json`); optional VLM adapter — `vlm.rs`.
+- Windows actions, open-window matching, music-service opening, form filling, and UI Automation — `actions.rs` and `uia.ps1`; personal profile store and form-field matching — `profile.rs` (`data/profile.json`); visual theme and orb vapor/energy renderer — `theme.rs`; optional VLM adapter — `vlm.rs`.
 - Categorized project facts, compaction, and routine matching — `memory.rs`; daily-usage learning (`learning.json` corrections, vocabulary, keyword hints) — `learning.rs`; model updates — `models.rs` and `models.ps1`.
 - Tray icon and menu — `tray.rs`; Win32 orb/background helpers (work area, monitor work areas, snap/move placement, popup menu, off-screen parking, tool-window style) — `win.rs`.
 - System & desktop integration — `system.rs`: single-instance mutex, global push-to-talk hotkey (parse/register/re-register), start with Windows, beeps, tray toasts, lock, volume/media keys, key combos, Unicode typing, clipboard, GitHub release update check.

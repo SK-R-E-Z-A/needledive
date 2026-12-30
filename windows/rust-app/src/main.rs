@@ -10,6 +10,7 @@ mod models;
 mod profile;
 mod screen;
 mod system;
+mod theme;
 mod tray;
 mod vlm;
 mod win;
@@ -89,7 +90,7 @@ fn main() -> eframe::Result<()> {
         "NeedleDive",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_visuals(eframe::egui::Visuals::dark());
+            theme::apply(&cc.egui_ctx);
             Ok(Box::new(app::App::new(cc.egui_ctx.clone())))
         }),
     )

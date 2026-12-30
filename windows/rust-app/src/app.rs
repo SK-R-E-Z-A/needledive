@@ -5,7 +5,7 @@ use crate::{
     memory::Memory,
     models,
     profile::Profile,
-    screen, system, tray, vlm, win,
+    screen, system, theme, tray, vlm, win,
 };
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
@@ -1695,15 +1695,15 @@ impl App {
     }
     fn orb_state_color(&self) -> Color32 {
         if self.capture.is_some() {
-            Color32::from_rgb(255, 82, 92)
+            Color32::from_rgb(255, 66, 58)
         } else if self.busy || self.wake_busy {
-            Color32::from_rgb(255, 176, 64)
+            Color32::from_rgb(255, 96, 48)
         } else if self.continuous_active {
-            Color32::from_rgb(74, 214, 142)
+            Color32::from_rgb(232, 42, 56)
         } else if self.wake_active {
-            Color32::from_rgb(96, 164, 255)
+            Color32::from_rgb(255, 46, 70)
         } else {
-            Color32::from_rgb(176, 32, 48)
+            theme::ACCENT
         }
     }
     fn paint_orb(
@@ -1717,61 +1717,20 @@ impl App {
     ) {
         let state = self.orb_state_color();
         let working = self.busy || self.wake_busy;
-        // Dark circular badge: the orb still reads as a round button when window transparency is unavailable.
-        painter.circle_filled(center, radius, Color32::from_rgba_unmultiplied(16, 16, 21, 242));
-        painter.circle_stroke(
+        let listening = self.capture.is_some();
+        let active = self.continuous_active || self.wake_active;
+        // Fully transparent window: only the energy core, wire globe and red vapor are painted.
+        theme::orb_energy(
+            painter,
             center,
-            (radius - 1.0).max(0.0),
-            egui::Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
+            radius,
+            sphere,
+            self.started.elapsed().as_secs_f32(),
+            state,
+            listening,
+            working,
+            active,
         );
-        let pulse = if working {
-            0.55 + 0.45 * ((self.started.elapsed().as_secs_f32() * 4.0).sin() * 0.5 + 0.5)
-        } else {
-            1.0
-        };
-        let ring_width = if self.capture.is_some() { 3.0 } else { 2.0 };
-        painter.circle_stroke(
-            center,
-            radius - ring_width * 0.5,
-            egui::Stroke::new(ring_width, state.gamma_multiply(pulse)),
-        );
-        let angle = self.started.elapsed().as_secs_f32()
-            * if self.capture.is_some() {
-                3.0
-            } else if working {
-                2.0
-            } else {
-                0.5
-            };
-        let project = |lat: f32, lon: f32| {
-            let x = lat.cos() * (lon + angle).cos();
-            let y = lat.sin();
-            let z = lat.cos() * (lon + angle).sin();
-            center + egui::vec2(x * (sphere * 0.3867), (y * 0.96 - z * 0.28) * (sphere * 0.3867))
-        };
-        for i in 1..8 {
-            let lat = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 8.0;
-            for j in 0..16 {
-                let lon = j as f32 * std::f32::consts::TAU / 16.0;
-                painter.line_segment(
-                    [
-                        project(lat, lon),
-                        project(lat, lon + std::f32::consts::TAU / 16.0),
-                    ],
-                    egui::Stroke::new(1.5_f32, Color32::from_rgb(245, 25, 48)),
-                );
-                painter.line_segment(
-                    [
-                        project(lat, lon),
-                        project(
-                            lat + std::f32::consts::PI / 8.0,
-                            lon + std::f32::consts::PI / 16.0,
-                        ),
-                    ],
-                    egui::Stroke::new(1.0_f32, Color32::from_rgb(155, 0, 24)),
-                );
-            }
-        }
         if hover {
             // A tooltip popup would be clipped by the small orb window, so the status is drawn
             // over the orb itself while the pointer is on it.
@@ -1790,7 +1749,7 @@ impl App {
             painter.rect_filled(
                 pill,
                 egui::CornerRadius::same(7),
-                Color32::from_rgba_unmultiplied(12, 12, 16, 248),
+                Color32::from_rgba_unmultiplied(14, 17, 21, 242),
             );
             painter.rect_stroke(
                 pill,
@@ -1802,12 +1761,22 @@ impl App {
             return;
         }
         if let Some(caption) = caption {
+            let pos = egui::pos2(center.x, center.y + radius + 6.5);
+            let font = egui::FontId::proportional(10.5);
+            // Dark drop shadow keeps the caption readable over bright wallpapers.
             painter.text(
-                egui::pos2(center.x, center.y + radius + 6.5),
+                pos + egui::vec2(0.0, 1.0),
                 egui::Align2::CENTER_CENTER,
                 caption,
-                egui::FontId::proportional(10.5),
-                Color32::from_gray(205),
+                font.clone(),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 210),
+            );
+            painter.text(
+                pos,
+                egui::Align2::CENTER_CENTER,
+                caption,
+                font,
+                Color32::from_rgb(224, 230, 236),
             );
         }
     }
@@ -1859,7 +1828,7 @@ impl App {
                 RichText::new("Welcome to NeedleDive")
                     .size(28.0)
                     .strong()
-                    .color(Color32::LIGHT_RED),
+                    .color(theme::ACCENT_HOT),
             );
             ui.add_space(8.0);
             ui.label("Speech (Whistle), commands (Needle), Windows UI Automation, and OCR work without any extra download.");
@@ -3298,18 +3267,23 @@ impl eframe::App for App {
         }
         if !self.settings.setup_done {
             egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+                theme::backdrop(ui);
                 ui.label(&self.status);
             });
-            egui::CentralPanel::default().show(ctx, |ui| self.setup_ui(ui));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                theme::backdrop(ui);
+                self.setup_ui(ui);
+            });
             return;
         }
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            theme::backdrop(ui);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("NeedleDive")
                         .size(22.0)
                         .strong()
-                        .color(Color32::LIGHT_RED),
+                        .color(theme::ACCENT_HOT),
                 );
                 for (i, name) in ["Voice", "Workspace", "Memory", "Settings"]
                     .iter()
@@ -3324,11 +3298,14 @@ impl eframe::App for App {
                     self.enter_background(ctx);
                 }
             });
+            theme::header_seam(ui);
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            theme::backdrop(ui);
             ui.label(&self.status);
         });
         egui::CentralPanel::default().show(ctx, |ui| {
+            theme::backdrop(ui);
             egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
                 0 => self.voice_ui(ui, ctx),
                 1 => self.workspace_ui(ui),
