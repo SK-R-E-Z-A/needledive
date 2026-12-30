@@ -24,6 +24,15 @@ public static class WinUiaHelper {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extraInfo);
+    public static void ClickAt(int x, int y) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(40);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(40);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
 }
 "@
 
@@ -54,6 +63,27 @@ function Get-TargetWindow {
 function Normalize-Text([string]$s) {
     if (-not $s) { return "" }
     return ($s -replace '[^a-zA-Z0-9]+', ' ').Trim().ToLower()
+}
+
+function Get-MatchScore([string]$name, [string]$query) {
+    $n = Normalize-Text $name
+    if (-not $n) { return 0 }
+    if ($n -eq $query) { return 100 }
+    if ($n -like "*$query*") { return 80 }
+    $qt = @($query.Split(' ') | Where-Object { $_ })
+    $nt = @($n.Split(' ') | Where-Object { $_ })
+    $score = 0
+    foreach ($q in $qt) {
+        $best = 0
+        foreach ($t in $nt) {
+            if ($t -eq $q) { $best = [Math]::Max($best, 10) }
+            elseif ($q.Length -ge 4 -and ($t.StartsWith($q) -or $q.StartsWith($t))) { $best = [Math]::Max($best, 7) }
+            elseif ($q.Length -ge 4 -and $t.Length -ge 4 -and $t.Substring(0, 4) -eq $q.Substring(0, 4)) { $best = [Math]::Max($best, 5) }
+        }
+        if ($best -eq 0) { return 0 }
+        $score += $best
+    }
+    return $score
 }
 
 function Get-TextHint($el) {
@@ -197,14 +227,17 @@ if ($Mode -eq "click") {
         exit 0
     }
     $cands = Get-Candidates $clickTypes
-    $matches = @($cands | Where-Object { (Normalize-Text $_.Current.Name) -eq $query })
-    if ($matches.Count -eq 0) {
-        $matches = @($cands | Where-Object { (Normalize-Text $_.Current.Name) -like "*$query*" })
+    $scored = @()
+    foreach ($c in $cands) {
+        $score = Get-MatchScore ([string]$c.Current.Name) $query
+        if ($score -gt 0) { $scored += [PSCustomObject]@{ el = $c; score = $score } }
     }
-    if ($matches.Count -eq 0) {
+    if ($scored.Count -eq 0) {
         Write-Output (@{ ok = $false; message = "No visible element matches '$TargetName' in $winTitle." } | ConvertTo-Json -Compress)
         exit 0
     }
+    $bestScore = ($scored | Measure-Object -Property score -Maximum).Maximum
+    $matches = @($scored | Where-Object { $_.score -eq $bestScore } | ForEach-Object { $_.el })
     if ($matches.Count -gt 1) {
         $names = ($matches | Select-Object -First 4 | ForEach-Object { $_.Current.Name }) -join ", "
         Write-Output (@{ ok = $false; message = "Several elements match '$TargetName': $names. Be more specific." } | ConvertTo-Json -Compress)
@@ -221,8 +254,14 @@ if ($Mode -eq "click") {
         } elseif ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) {
             $pat.Toggle()
         } else {
-            Write-Output (@{ ok = $false; message = "Element '$label' does not support direct clicking." } | ConvertTo-Json -Compress)
-            exit 0
+            $rect = $el.Current.BoundingRectangle
+            if ([double]::IsInfinity($rect.X) -or $rect.Width -le 0 -or $rect.Height -le 0) {
+                Write-Output (@{ ok = $false; message = "Element '$label' does not support direct clicking." } | ConvertTo-Json -Compress)
+                exit 0
+            }
+            $cx = [int]($rect.X + $rect.Width / 2)
+            $cy = [int]($rect.Y + $rect.Height / 2)
+            [WinUiaHelper]::ClickAt($cx, $cy)
         }
         Write-Output (@{ ok = $true; message = "Clicked '$label' in $winTitle." } | ConvertTo-Json -Compress)
     } catch {

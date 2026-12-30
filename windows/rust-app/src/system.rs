@@ -304,6 +304,250 @@ pub fn key_combo(mods: &[u16], key: u16) -> Result<(), String> {
     Ok(())
 }
 
+const VK_SHIFT_KEY: u16 = 0x10;
+const VK_CTRL_KEY: u16 = 0x11;
+const VK_ALT_KEY: u16 = 0x12;
+const VK_WIN_KEY: u16 = 0x5B;
+
+fn modifier_vk(token: &str) -> Option<(u16, &'static str)> {
+    match token {
+        "ctrl" | "control" => Some((VK_CTRL_KEY, "ctrl")),
+        "shift" => Some((VK_SHIFT_KEY, "shift")),
+        "alt" | "option" => Some((VK_ALT_KEY, "alt")),
+        "win" | "windows" | "super" | "cmd" | "command" | "meta" => Some((VK_WIN_KEY, "win")),
+        _ => None,
+    }
+}
+
+/// Maps a single key name (speech or typed) to its virtual-key code and canonical name.
+fn key_lookup(token: &str) -> Option<(u16, String)> {
+    let named: Option<(u16, &str)> = match token {
+        "enter" | "return" => Some((0x0D, "enter")),
+        "esc" | "escape" => Some((0x1B, "esc")),
+        "tab" => Some((0x09, "tab")),
+        "space" | "spacebar" => Some((0x20, "space")),
+        "backspace" => Some((0x08, "backspace")),
+        "delete" | "del" => Some((0x2E, "delete")),
+        "insert" | "ins" => Some((0x2D, "insert")),
+        "home" => Some((0x24, "home")),
+        "end" => Some((0x23, "end")),
+        "pageup" => Some((0x21, "pageup")),
+        "pagedown" => Some((0x22, "pagedown")),
+        "up" => Some((0x26, "up")),
+        "down" => Some((0x28, "down")),
+        "left" => Some((0x25, "left")),
+        "right" => Some((0x27, "right")),
+        "plus" | "add" => Some((0xBB, "plus")),
+        "equal" | "equals" => Some((0xBB, "equal")),
+        "minus" | "dash" | "hyphen" | "subtract" => Some((0xBD, "minus")),
+        "comma" => Some((0xBC, "comma")),
+        "period" | "dot" | "fullstop" => Some((0xBE, "period")),
+        "slash" | "forwardslash" => Some((0xBF, "slash")),
+        "backslash" => Some((0xDC, "backslash")),
+        "semicolon" => Some((0xBA, "semicolon")),
+        "quote" | "apostrophe" => Some((0xDE, "quote")),
+        "backtick" | "grave" => Some((0xC0, "backtick")),
+        "bracketleft" | "leftbracket" => Some((0xDB, "bracketleft")),
+        "bracketright" | "rightbracket" => Some((0xDD, "bracketright")),
+        "capslock" => Some((0x14, "capslock")),
+        _ => None,
+    };
+    if let Some((vk, name)) = named {
+        return Some((vk, name.to_owned()));
+    }
+    if let Some(n) = token
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| (1..=24).contains(n))
+    {
+        return Some((0x6F + n as u16, format!("f{n}")));
+    }
+    let mut chars = token.chars();
+    let first = chars.next()?;
+    if chars.next().is_none() && first.is_ascii_alphanumeric() {
+        return Some((
+            first.to_ascii_uppercase() as u16,
+            first.to_ascii_lowercase().to_string(),
+        ));
+    }
+    None
+}
+
+fn raw_key_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.split_whitespace() {
+        let cleaned = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '+');
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned == "+" {
+            out.push("plus".into());
+        } else if cleaned.contains('+') {
+            for part in cleaned.split('+').filter(|p| !p.is_empty()) {
+                out.push(part.to_ascii_lowercase());
+            }
+        } else {
+            out.push(cleaned.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn collapse_key_tokens(tokens: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if i + 1 < tokens.len() {
+            let combined = match (tokens[i].as_str(), tokens[i + 1].as_str()) {
+                ("page", "up") => Some("pageup"),
+                ("page", "down") => Some("pagedown"),
+                ("up", "arrow") | ("arrow", "up") => Some("up"),
+                ("down", "arrow") | ("arrow", "down") => Some("down"),
+                ("left", "arrow") | ("arrow", "left") => Some("left"),
+                ("right", "arrow") | ("arrow", "right") => Some("right"),
+                ("space", "bar") => Some("space"),
+                ("back", "space") => Some("backspace"),
+                ("caps", "lock") => Some("capslock"),
+                ("left", "bracket") => Some("bracketleft"),
+                ("right", "bracket") => Some("bracketright"),
+                _ => None,
+            };
+            if let Some(joined) = combined {
+                out.push(joined.to_owned());
+                i += 2;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// Resolves modifier and key tokens into (modifier VKs, key VK, canonical spec).
+/// A `plus` token followed by another key acts as speech glue ("ctrl plus t").
+fn resolve_key_tokens(tokens: &[String]) -> Option<(Vec<u16>, u16, String)> {
+    let mut mods: Vec<(u16, &'static str)> = Vec::new();
+    let mut key: Option<(u16, String)> = None;
+    for (i, token) in tokens.iter().enumerate() {
+        if token == "plus" && i + 1 < tokens.len() {
+            continue;
+        }
+        if let Some((vk, name)) = modifier_vk(token) {
+            if !mods.iter().any(|(_, existing)| *existing == name) {
+                mods.push((vk, name));
+            }
+            continue;
+        }
+        if let Some((vk, name)) = key_lookup(token) {
+            if key.is_some() {
+                return None;
+            }
+            key = Some((vk, name));
+            continue;
+        }
+        return None;
+    }
+    let (vk, name) = key?;
+    let order = ["ctrl", "shift", "alt", "win"];
+    mods.sort_by_key(|(_, name)| order.iter().position(|x| x == name).unwrap_or(99));
+    let mut parts: Vec<String> = mods.iter().map(|(_, name)| (*name).to_owned()).collect();
+    parts.push(name);
+    Some((
+        mods.iter().map(|(vk, _)| *vk).collect(),
+        vk,
+        parts.join("+"),
+    ))
+}
+
+/// Parses a spoken or typed key request such as "click enter", "click A",
+/// "press ctrl shift plus t" or "press ctrl+shift+t" into a canonical spec.
+/// Requests that name a button ("click the red button") are not key presses.
+pub fn parse_key_speech(request: &str) -> Option<String> {
+    let mut tokens = raw_key_tokens(request);
+    if tokens
+        .iter()
+        .any(|t| matches!(t.as_str(), "button" | "buttons"))
+    {
+        return None;
+    }
+    let noise = [
+        "the", "key", "keys", "combination", "combo", "shortcut", "shortcuts", "please",
+    ];
+    tokens.retain(|t| !noise.contains(&t.as_str()));
+    while let Some(first) = tokens.first() {
+        if matches!(
+            first.as_str(),
+            "click" | "press" | "hit" | "tap" | "push" | "stroke" | "strike" | "on" | "in"
+        ) {
+            tokens.remove(0);
+        } else {
+            break;
+        }
+    }
+    if tokens.is_empty() {
+        return None;
+    }
+    let collapsed = collapse_key_tokens(tokens);
+    resolve_key_tokens(&collapsed).map(|(_, _, canonical)| canonical)
+}
+
+fn key_display_token(token: &str) -> String {
+    match token {
+        "ctrl" => "Ctrl".into(),
+        "shift" => "Shift".into(),
+        "alt" => "Alt".into(),
+        "win" => "Win".into(),
+        "enter" => "Enter".into(),
+        "esc" => "Esc".into(),
+        "tab" => "Tab".into(),
+        "space" => "Space".into(),
+        "backspace" => "Backspace".into(),
+        "delete" => "Delete".into(),
+        "insert" => "Insert".into(),
+        "home" => "Home".into(),
+        "end" => "End".into(),
+        "pageup" => "Page Up".into(),
+        "pagedown" => "Page Down".into(),
+        "up" => "Up Arrow".into(),
+        "down" => "Down Arrow".into(),
+        "left" => "Left Arrow".into(),
+        "right" => "Right Arrow".into(),
+        "plus" => "Plus".into(),
+        "equal" => "Equals".into(),
+        "minus" => "Minus".into(),
+        "comma" => "Comma".into(),
+        "period" => "Period".into(),
+        "slash" => "Slash".into(),
+        "backslash" => "Backslash".into(),
+        "semicolon" => "Semicolon".into(),
+        "quote" => "Quote".into(),
+        "backtick" => "Backtick".into(),
+        "bracketleft" => "Left Bracket".into(),
+        "bracketright" => "Right Bracket".into(),
+        "capslock" => "Caps Lock".into(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// Human-readable label for a canonical key spec ("ctrl+shift+t" -> "Ctrl+Shift+T").
+pub fn key_display(spec: &str) -> String {
+    spec.split('+')
+        .filter(|p| !p.is_empty())
+        .map(key_display_token)
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Presses a key or key combination in the focused window.
+pub fn press_keys(spec: &str) -> Result<String, String> {
+    let tokens = collapse_key_tokens(raw_key_tokens(spec));
+    let (mods, vk, canonical) = resolve_key_tokens(&tokens)
+        .ok_or_else(|| format!("Unknown key or key combination: {spec}"))?;
+    key_combo(&mods, vk)?;
+    Ok(format!("Pressed {}", key_display(&canonical)))
+}
+
 pub fn copy_selection() -> Result<String, String> {
     key_combo(&[VK_CONTROL], 0x43)?;
     Ok("Copied the selection to the clipboard".into())
@@ -474,6 +718,32 @@ mod tests {
         assert!(is_newer("1.0", "0.9.9"));
         assert!(!is_newer("v0.1.0", "0.1.0"));
         assert!(!is_newer("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn parses_key_commands_and_combinations() {
+        assert_eq!(parse_key_speech("click enter").as_deref(), Some("enter"));
+        assert_eq!(parse_key_speech("Click A").as_deref(), Some("a"));
+        assert_eq!(parse_key_speech("click B").as_deref(), Some("b"));
+        assert_eq!(parse_key_speech("click the enter key").as_deref(), Some("enter"));
+        assert_eq!(parse_key_speech("press ctrl shift t").as_deref(), Some("ctrl+shift+t"));
+        assert_eq!(parse_key_speech("click ctrl shift plus t").as_deref(), Some("ctrl+shift+t"));
+        assert_eq!(parse_key_speech("press ctrl+shift+t").as_deref(), Some("ctrl+shift+t"));
+        assert_eq!(parse_key_speech("click ctrl + c").as_deref(), Some("ctrl+c"));
+        assert_eq!(parse_key_speech("click ctrl shift plus").as_deref(), Some("ctrl+shift+plus"));
+        assert_eq!(parse_key_speech("click the plus key").as_deref(), Some("plus"));
+        assert_eq!(parse_key_speech("Press Escape").as_deref(), Some("esc"));
+        assert_eq!(parse_key_speech("press shift f5").as_deref(), Some("shift+f5"));
+        assert_eq!(parse_key_speech("press the space bar").as_deref(), Some("space"));
+        assert_eq!(parse_key_speech("press page down").as_deref(), Some("pagedown"));
+        assert_eq!(parse_key_speech("press down arrow").as_deref(), Some("down"));
+        // Element clicks must stay element clicks.
+        assert_eq!(parse_key_speech("click the Send button"), None);
+        assert_eq!(parse_key_speech("click on the red button"), None);
+        assert_eq!(parse_key_speech("click the YouTube Brazilian button"), None);
+        assert_eq!(parse_key_speech("Click Send"), None);
+        assert_eq!(key_display("ctrl+shift+t"), "Ctrl+Shift+T");
+        assert_eq!(key_display("enter"), "Enter");
     }
 
     #[test]

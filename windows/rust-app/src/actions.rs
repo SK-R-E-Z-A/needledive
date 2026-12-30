@@ -10,13 +10,15 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows_sys::Win32::UI::{
     Shell::ShellExecuteW,
     WindowsAndMessaging::{
-        GetForegroundWindow, IsWindow, PostMessageW, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
+        GetForegroundWindow, IsWindow, PostMessageW, SetCursorPos, SetWindowPos, ShowWindow,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+        SW_SHOWNORMAL, WM_CLOSE,
     },
 };
 
@@ -751,17 +753,91 @@ fn run_uia_payload(
     serde_json::from_str(line).map_err(|e| e.to_string())
 }
 
-pub fn click_element(name: &str) -> Result<String, String> {
-    let v = run_uia("click", name, "")?;
-    let msg = v
-        .get("message")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("Done")
-        .to_owned();
-    if v.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-        Ok(msg)
+fn mouse_click(x: i32, y: i32) -> Result<(), String> {
+    unsafe {
+        if SetCursorPos(x, y) == 0 {
+            return Err("Could not move the pointer to the target.".into());
+        }
+    }
+    std::thread::sleep(Duration::from_millis(40));
+    let send = |flags: u32| -> bool {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1 }
+    };
+    if !send(MOUSEEVENTF_LEFTDOWN) {
+        return Err("Windows did not accept the mouse click.".into());
+    }
+    std::thread::sleep(Duration::from_millis(40));
+    if !send(MOUSEEVENTF_LEFTUP) {
+        return Err("Windows did not accept the mouse release.".into());
+    }
+    Ok(())
+}
+
+/// Reads the screen with OCR (and, for color words, a solid-color region finder)
+/// and clicks the best matching label or region with the mouse.
+fn screen_click_fallback(name: &str) -> Result<String, String> {
+    let color = crate::screen::color_word(name);
+    let scan = crate::screen::scan_screen(color)?;
+    let mut target = crate::screen::best_text_target(&scan.words, name);
+    if target.is_none() {
+        if color.is_some() {
+            let stripped = crate::screen::without_color_words(name);
+            if !stripped.trim().is_empty() {
+                target = crate::screen::best_text_target(&scan.words, &stripped);
+            }
+        }
+    }
+    if target.is_none() {
+        if let Some(blob) = scan.blob.clone() {
+            target = Some(crate::screen::blob_target(blob));
+        }
+    }
+    let target = target.ok_or_else(|| {
+        "no matching visible label or colored button was found on screen".to_string()
+    })?;
+    mouse_click(target.x, target.y)?;
+    if target.color {
+        Ok(format!(
+            "Clicked the {} button on screen.",
+            target.label
+        ))
     } else {
-        Err(msg)
+        Ok(format!("Clicked “{}” on screen.", target.label))
+    }
+}
+
+pub fn click_element(name: &str) -> Result<String, String> {
+    let uia = run_uia("click", name, "").and_then(|v| {
+        let msg = v
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Done")
+            .to_owned();
+        if v.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+            Ok(msg)
+        } else {
+            Err(msg)
+        }
+    });
+    match uia {
+        Ok(msg) => Ok(msg),
+        Err(uia_err) => match screen_click_fallback(name) {
+            Ok(msg) => Ok(msg),
+            Err(screen_err) => Err(format!("{uia_err} Screen fallback: {screen_err}.")),
+        },
     }
 }
 

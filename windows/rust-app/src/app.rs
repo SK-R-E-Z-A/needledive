@@ -637,9 +637,9 @@ impl App {
             self.status = e;
         }
     }
-    /// Types into the focused box of the foreground window. When NeedleDive itself is
-    /// foreground (orb, full window), returns to the last external window first.
-    fn type_into_focused(&self, text: &str) -> Result<String, String> {
+    /// Returns focus to the last external window when NeedleDive itself (orb, full
+    /// window) is foreground, so keyboard and click actions reach the user's app.
+    fn return_to_external_window(&self) -> bool {
         let fg = win::foreground_window();
         if win::is_own_window(fg)
             && win::is_window(self.previous_window)
@@ -647,7 +647,15 @@ impl App {
         {
             win::bring_to_front(self.previous_window as *mut std::ffi::c_void);
             std::thread::sleep(Duration::from_millis(180));
+            true
+        } else {
+            false
         }
+    }
+    /// Types into the focused box of the foreground window. When NeedleDive itself is
+    /// foreground (orb, full window), returns to the last external window first.
+    fn type_into_focused(&self, text: &str) -> Result<String, String> {
+        self.return_to_external_window();
         actions::type_unicode(text)
     }
     fn learn_keywords(&self) -> Vec<String> {
@@ -1159,7 +1167,14 @@ impl App {
                 self.report(r);
             }
             Proposal::Click(name) => {
+                self.return_to_external_window();
                 let r = actions::click_element(&name);
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::PressKey(keys) => {
+                self.return_to_external_window();
+                let r = system::press_keys(&keys);
                 succeeded = r.is_ok();
                 self.report(r);
             }

@@ -587,5 +587,65 @@
     "text": "Forget my email",
     "kind": "update_profile",
     "argument": "email"
+  },
+  {
+    "text": "Click enter",
+    "kind": "press_key",
+    "argument": "enter"
+  },
+  {
+    "text": "Click A",
+    "kind": "press_key",
+    "argument": "a"
+  },
+  {
+    "text": "Click B",
+    "kind": "press_key",
+    "argument": "b"
+  },
+  {
+    "text": "Press ctrl shift t",
+    "kind": "press_key",
+    "argument": "ctrl+shift+t"
+  },
+  {
+    "text": "Press ctrl shift plus t",
+    "kind": "press_key",
+    "argument": "ctrl+shift+t"
+  },
+  {
+    "text": "Press ctrl + shift + t",
+    "kind": "press_key",
+    "argument": "ctrl+shift+t"
+  },
+  {
+    "text": "Press Escape",
+    "kind": "press_key",
+    "argument": "esc"
+  },
+  {
+    "text": "Press shift F5",
+    "kind": "press_key",
+    "argument": "shift+f5"
+  },
+  {
+    "text": "Press the space bar",
+    "kind": "press_key",
+    "argument": "space"
+  },
+  {
+    "text": "Click ctrl shift plus",
+    "kind": "press_key",
+    "argument": "ctrl+shift+plus"
+  },
+  {
+    "text": "Click the YouTube Brazilian button",
+    "kind": "click_element",
+    "argument": "YouTube Brazilian"
+  },
+  {
+    "text": "Click on the red button",
+    "kind": "click_element",
+    "argument": "red"
   }
 ]

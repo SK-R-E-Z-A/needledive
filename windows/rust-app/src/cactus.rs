@@ -19,6 +19,7 @@ pub enum Proposal {
         action: String,
     },
     Click(String),
+    PressKey(String),
     TypeText {
         target: Option<String>,
         text: String,
@@ -54,6 +55,7 @@ impl Proposal {
             Self::Close(_) => "close_application",
             Self::Resize { .. } => "resize_window",
             Self::Click(_) => "click_element",
+            Self::PressKey(_) => "press_key",
             Self::TypeText { .. } => "type_text",
             Self::Project => "open_project",
             Self::Folder(_) => "open_folder",
@@ -95,7 +97,8 @@ impl Proposal {
             | Self::Volume(s)
             | Self::Media(s)
             | Self::RunRoutine(s)
-            | Self::PlayMusic(s) => Some(s),
+            | Self::PlayMusic(s)
+            | Self::PressKey(s) => Some(s),
             Self::ProfileUpdate { field, .. } => Some(field),
             Self::Remind { text, .. } => Some(text),
             Self::Resize { action, .. } => Some(action),
@@ -121,6 +124,7 @@ impl Proposal {
                 action,
             } => format!("Resize active window: {action}"),
             Self::Click(name) => format!("Click element: {name}"),
+            Self::PressKey(keys) => format!("Press {}", crate::system::key_display(keys)),
             Self::TypeText {
                 target: Some(t),
                 text,
@@ -178,6 +182,7 @@ impl Proposal {
             Self::Scroll(true) => Some("scroll:down".into()),
             Self::Scroll(false) => Some("scroll:up".into()),
             Self::Click(s) => Some(format!("click:{s}")),
+            Self::PressKey(s) => Some(format!("key:{s}")),
             Self::Focus(s) => Some(format!("focus:{s}")),
             Self::Reopen(s) => Some(format!("reopen:{s}")),
             Self::Volume(a) => Some(format!("volume:{a}")),
@@ -214,6 +219,8 @@ impl Proposal {
                     Some(Self::SettingsPage(s.to_owned()))
                 } else if let Some(s) = name.strip_prefix("click:") {
                     Some(Self::Click(s.to_owned()))
+                } else if let Some(s) = name.strip_prefix("key:") {
+                    Some(Self::PressKey(s.to_owned()))
                 } else if let Some(s) = name.strip_prefix("focus:") {
                     Some(Self::Focus(s.to_owned()))
                 } else if let Some(s) = name.strip_prefix("reopen:") {
@@ -524,7 +531,15 @@ fn route(request: &str) -> Option<&'static str> {
     {
         return Some("resize_window");
     }
-    if (starts("click") || starts("press") || starts("tap")) && !mentioned(request, "and") {
+    if (starts("click") || starts("press") || starts("tap") || starts("hit"))
+        && !mentioned(request, "and")
+    {
+        if crate::system::parse_key_speech(request).is_some() {
+            return Some("press_key");
+        }
+        if starts("hit") {
+            return None;
+        }
         return Some("click_element");
     }
     if (starts("type") || starts("in the") || starts("in "))
@@ -1164,6 +1179,9 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
                 action: format!("{w}x{h}"),
             })
         }
+        "press_key" => {
+            crate::system::parse_key_speech(request).map(Proposal::PressKey)
+        }
         "click_element" => {
             let name = ["click on ", "click ", "press ", "tap "]
                 .iter()
@@ -1493,6 +1511,7 @@ fn parse_proposal(result: &Value, request: &str) -> Option<Proposal> {
         }
         "search_project" => Some(Proposal::Search(arg("query")?)),
         "read_screen" if args.is_empty() && mentioned(request, "screen") => Some(Proposal::Screen),
+        "press_key" => crate::system::parse_key_speech(request).map(Proposal::PressKey),
         "remember_fact" => {
             let fact = args.get("fact")?.as_str()?.trim();
             if args.len() == 1 && !fact.is_empty() && fact.chars().count() <= 2000 {
@@ -1640,6 +1659,7 @@ impl Cactus {
                 | "close_application"
                 | "resize_window"
                 | "click_element"
+                | "press_key"
                 | "type_text"
                 | "focus_window"
                 | "undo_action"
@@ -1819,6 +1839,37 @@ mod tests {
             literal_proposal("click_element", "Click the Send button"),
             Some(Proposal::Click(s)) if s == "Send"
         ));
+        assert_eq!(route("Click enter"), Some("press_key"));
+        assert_eq!(route("Click A"), Some("press_key"));
+        assert_eq!(route("Press ctrl shift plus t"), Some("press_key"));
+        assert_eq!(route("Press ctrl+shift+t"), Some("press_key"));
+        assert_eq!(route("Press the Escape key"), Some("press_key"));
+        assert_eq!(route("Click the YouTube Brazilian button"), Some("click_element"));
+        assert_eq!(route("Click on the red button"), Some("click_element"));
+        assert!(matches!(
+            literal_proposal("press_key", "Click enter"),
+            Some(Proposal::PressKey(k)) if k == "enter"
+        ));
+        assert!(matches!(
+            literal_proposal("press_key", "Click A"),
+            Some(Proposal::PressKey(k)) if k == "a"
+        ));
+        assert!(matches!(
+            literal_proposal("press_key", "Click ctrl shift plus t"),
+            Some(Proposal::PressKey(k)) if k == "ctrl+shift+t"
+        ));
+        assert_eq!(
+            Proposal::PressKey("ctrl+shift+t".into()).label(),
+            "Press Ctrl+Shift+T"
+        );
+        assert_eq!(
+            Proposal::PressKey("enter".into()).kind(),
+            "press_key"
+        );
+        assert_eq!(
+            Proposal::PressKey("ctrl+shift+t".into()).argument(),
+            Some("ctrl+shift+t")
+        );
         assert!(matches!(
             literal_proposal("type_text", "In the reply box, type hello world"),
             Some(Proposal::TypeText { target: Some(t), text }) if t == "reply box" && text == "hello world"
@@ -1840,6 +1891,7 @@ mod tests {
             Proposal::Settings,
             Proposal::Scroll(true),
             Proposal::Click("Send".into()),
+            Proposal::PressKey("ctrl+shift+t".into()),
         ] {
             let key = p.routine_name().unwrap();
             let round = Proposal::from_routine(&key).unwrap();

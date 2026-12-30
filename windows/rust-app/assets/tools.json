@@ -182,6 +182,23 @@
     }
   },
   {
+    "name": "press_key",
+    "description": "Press a keyboard key or key combination (for example Enter, A, or Ctrl+Shift+T) in the active window.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "string",
+          "description": "Key or combination such as Enter, A, Escape, or Ctrl+Shift+T"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "type_text",
     "description": "Focus a named input box (or the currently focused box) and type text into it.",
     "parameters": {
