@@ -649,6 +649,16 @@
     "argument": "red"
   },
   {
+    "text": "Click on C",
+    "kind": "click_element",
+    "argument": "C"
+  },
+  {
+    "text": "Click the B option",
+    "kind": "click_element",
+    "argument": "B"
+  },
+  {
     "text": "Type C and click enter",
     "kind": "chain",
     "steps": [

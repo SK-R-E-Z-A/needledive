@@ -1250,7 +1250,11 @@ impl App {
                 succeeded = true;
             }
             Proposal::Scroll(down) => {
-                let r = actions::scroll(down);
+                self.return_to_external_window();
+                let target = win::window_outer_rect(self.previous_window as *mut std::ffi::c_void)
+                    .filter(|r| r.w > 0 && r.h > 0)
+                    .map(|r| (r.x + r.w / 2, r.y + r.h / 2));
+                let r = actions::scroll(down, target);
                 succeeded = r.is_ok();
                 self.report(r);
             }

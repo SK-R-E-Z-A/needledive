@@ -9,6 +9,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
+use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_WHEEL, MOUSEINPUT,
@@ -16,9 +17,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::{
     Shell::ShellExecuteW,
     WindowsAndMessaging::{
-        GetForegroundWindow, IsWindow, PostMessageW, SetCursorPos, SetWindowPos, ShowWindow,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-        SW_SHOWNORMAL, WM_CLOSE,
+        GetCursorPos, GetForegroundWindow, IsWindow, PostMessageW, SetCursorPos, SetWindowPos,
+        ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE,
+        SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
     },
 };
 
@@ -47,22 +48,47 @@ pub fn settings_page(page: &str) -> Result<String, String> {
     Ok(format!("Opened Windows {page} settings"))
 }
 
-pub fn scroll(down: bool) -> Result<String, String> {
-    let input = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: if down { (-360i32) as u32 } else { 360 },
-                dwFlags: MOUSEEVENTF_WHEEL,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
+/// Scrolls the window under the pointer. Wheel input goes to whatever window is
+/// beneath the cursor, which may be the always-on-top orb the user just clicked,
+/// so when `target` (the previous external window's center) is given the pointer
+/// is moved there for the scroll and put back afterwards.
+pub fn scroll(down: bool, target: Option<(i32, i32)>) -> Result<String, String> {
+    let saved = unsafe {
+        let mut point = POINT { x: 0, y: 0 };
+        (GetCursorPos(&mut point) != 0).then_some((point.x, point.y))
     };
-    let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
-    if sent == 1 {
+    if let Some((x, y)) = target {
+        unsafe { SetCursorPos(x, y) };
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let mut all_sent = true;
+    for notch in 0..4 {
+        if notch > 0 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: if down { (-120i32) as u32 } else { 120 },
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+        all_sent &= sent == 1;
+    }
+    if target.is_some() {
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    if let Some((x, y)) = saved {
+        unsafe { SetCursorPos(x, y) };
+    }
+    if all_sent {
         Ok(format!("Scrolled {}", if down { "down" } else { "up" }))
     } else {
         Err("Windows did not accept the scroll input.".into())
@@ -819,7 +845,76 @@ fn screen_click_fallback(name: &str) -> Result<String, String> {
     }
 }
 
+/// For a messy spoken request such as "like in the ninth question click on C",
+/// returns the target after the last click/tap/hit/press verb ("C"). Returns
+/// None when there is no such embedded clause or it would repeat the name.
+fn last_click_clause(name: &str) -> Option<String> {
+    let mut words = Vec::new();
+    let mut start = None;
+    for (i, ch) in name.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(s) = start.take() {
+                words.push((s, i));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        words.push((s, name.len()));
+    }
+    let mut clause = None;
+    for (index, (s, e)) in words.iter().enumerate() {
+        let token = name[*s..*e]
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_ascii_lowercase();
+        if index == 0 || !matches!(token.as_str(), "click" | "tap" | "hit" | "press") {
+            continue;
+        }
+        let mut after = name[*e..].trim();
+        for prefix in ["on ", "at "] {
+            if after
+                .get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+            {
+                after = after[prefix.len()..].trim();
+            }
+        }
+        if after
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("the "))
+        {
+            after = after[4..].trim();
+        }
+        let after = after.trim_end_matches(['.', ',', '?', '!']).trim();
+        let button_suffix = after.len().checked_sub(7).filter(|start| {
+            *start > 0 && after.is_char_boundary(*start)
+        });
+        let after = match button_suffix {
+            Some(start) if after[start..].eq_ignore_ascii_case(" button") => after[..start].trim(),
+            _ => after,
+        };
+        if !after.is_empty() && !after.eq_ignore_ascii_case(name) {
+            clause = Some(after.to_owned());
+        }
+    }
+    clause
+}
+
 pub fn click_element(name: &str) -> Result<String, String> {
+    let primary = click_element_once(name);
+    if primary.is_ok() {
+        return primary;
+    }
+    if let Some(clause) = last_click_clause(name) {
+        if let Ok(msg) = click_element_once(&clause) {
+            return Ok(msg);
+        }
+    }
+    primary
+}
+
+fn click_element_once(name: &str) -> Result<String, String> {
     let uia = run_uia("click", name, "").and_then(|v| {
         let msg = v
             .get("message")
@@ -1163,6 +1258,27 @@ mod tests {
         assert_eq!(MusicService::parse("youtube_music"), MusicService::YouTubeMusic);
         assert_eq!(MusicService::parse("apple_music"), MusicService::AppleMusic);
         assert_eq!(MusicService::parse("unknown"), MusicService::YouTube);
+    }
+    #[test]
+    fn extracts_last_click_clause_from_messy_requests() {
+        assert_eq!(
+            last_click_clause("like in the ninth question click on C").as_deref(),
+            Some("C")
+        );
+        assert_eq!(
+            last_click_clause("the ninth question press the cancel button").as_deref(),
+            Some("cancel")
+        );
+        assert_eq!(last_click_clause("click on C"), None);
+        assert_eq!(last_click_clause("Click on C"), None);
+        assert_eq!(last_click_clause("YouTube Brazilian"), None);
+        assert_eq!(last_click_clause("red"), None);
+        assert_eq!(last_click_clause("Cancel button"), None);
+        assert_eq!(last_click_clause("Tap C."), None);
+        assert_eq!(
+            last_click_clause("the ninth question tap C.").as_deref(),
+            Some("C")
+        );
     }
     #[test]
     fn corrects_only_unique_close_names() {

@@ -134,12 +134,29 @@ fn normalized_token(text: &str) -> String {
 }
 
 fn tokenize(query: &str) -> Vec<String> {
-    query
+    let tokens: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .map(normalized_token)
         .filter(|t| !t.is_empty())
         .filter(|t| !matches!(t.as_str(), "the" | "a" | "an" | "on" | "of" | "in" | "at"))
-        .collect()
+        .collect();
+    // Generic UI words ("C option", "the red button") are ignored when the
+    // request also names an actual label.
+    let specific: Vec<String> = tokens
+        .iter()
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "button" | "buttons" | "option" | "options" | "choice" | "choices"
+            )
+        })
+        .cloned()
+        .collect();
+    if specific.is_empty() {
+        tokens
+    } else {
+        specific
+    }
 }
 
 fn levenshtein(a: &[char], b: &[char]) -> usize {
@@ -348,6 +365,20 @@ mod tests {
         assert_eq!(t.label, "Cancel");
         assert!(best_text_target(&words, "red").is_none());
         assert!(best_text_target(&words, "nonexistent").is_none());
+        // A single-letter option label ("C") matches only itself, never "Cancel".
+        let options = vec![
+            word("Cancel", 400, 200),
+            word("A", 50, 300),
+            word("B", 50, 340),
+            word("C", 50, 380),
+        ];
+        let t = best_text_target(&options, "C").unwrap();
+        assert_eq!(t.label, "C");
+        assert_eq!((t.x, t.y), (80, 390));
+        let t = best_text_target(&options, "C option").unwrap();
+        assert_eq!(t.label, "C");
+        let t = best_text_target(&options, "the C choice").unwrap();
+        assert_eq!(t.label, "C");
         // Partial fallback: only "Brazil" visible for "YouTube Brazilian".
         let partial = vec![word("Brazil", 50, 60), word("Home", 10, 10)];
         let t = best_text_target(&partial, "YouTube Brazilian").unwrap();

@@ -618,6 +618,31 @@ fn route(request: &str) -> Option<&'static str> {
     if (starts("click") || starts("press") || starts("tap") || starts("hit"))
         && !mentioned(request, "and")
     {
+        // "click on C" / "click the C option" names a visible quiz or form
+        // option; "click A" / "click C" / "click on the C key" stays a key press.
+        let option_click = n
+            .strip_prefix("click on ")
+            .or_else(|| n.strip_prefix("click the "))
+            .is_some_and(|rest| {
+                let mut single = 0usize;
+                let mut words = 0usize;
+                for word in rest.split_whitespace() {
+                    words += 1;
+                    if word.chars().count() == 1 && word.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        single += 1;
+                    } else if !matches!(
+                        word,
+                        "the" | "option" | "options" | "choice" | "choices" | "answer"
+                            | "button" | "buttons" | "please"
+                    ) {
+                        return false;
+                    }
+                }
+                words > 0 && single == 1 && !has("key")
+            });
+        if option_click {
+            return Some("click_element");
+        }
         if crate::system::parse_key_speech(request).is_some() {
             return Some("press_key");
         }
@@ -1281,11 +1306,18 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             let name = name
                 .trim_end_matches(['.', ',', '?', '!'])
                 .trim();
-            let name = if name.len() > 7 && name[name.len() - 7..].eq_ignore_ascii_case(" button") {
-                name[..name.len() - 7].trim()
-            } else {
-                name
+            let strip_suffix = |name: &str, suffix: &str| -> Option<String> {
+                let start = name.len().checked_sub(suffix.len())?;
+                (start > 0
+                    && name.is_char_boundary(start)
+                    && name[start..].eq_ignore_ascii_case(suffix))
+                .then(|| name[..start].trim().to_owned())
             };
+            let name = [" button", " option", " options", " choice", " choices"]
+                .iter()
+                .find_map(|suffix| strip_suffix(name, suffix))
+                .unwrap_or_else(|| name.to_owned());
+            let name = name.trim();
             (!name.is_empty() && !name.contains([',', ';', '\n']))
                 .then(|| Proposal::Click(name.to_owned()))
         }
@@ -1941,6 +1973,17 @@ mod tests {
         ));
         assert_eq!(route("Click enter"), Some("press_key"));
         assert_eq!(route("Click A"), Some("press_key"));
+        assert_eq!(route("Click C"), Some("press_key"));
+        // "click on C" / "click the C option" is a visible option, not the C key.
+        assert_eq!(route("Click on C"), Some("click_element"));
+        assert_eq!(route("Click the C option"), Some("click_element"));
+        assert_eq!(route("Click on A"), Some("click_element"));
+        assert_eq!(route("Click on the C key"), Some("press_key"));
+        assert_eq!(route("Click the option C"), Some("click_element"));
+        assert!(matches!(
+            literal_proposal("click_element", "Click on C"),
+            Some(Proposal::Click(s)) if s == "C"
+        ));
         assert_eq!(route("Press ctrl shift plus t"), Some("press_key"));
         assert_eq!(route("Press ctrl+shift+t"), Some("press_key"));
         assert_eq!(route("Press the Escape key"), Some("press_key"));

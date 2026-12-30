@@ -69,7 +69,9 @@ function Get-MatchScore([string]$name, [string]$query) {
     $n = Normalize-Text $name
     if (-not $n) { return 0 }
     if ($n -eq $query) { return 100 }
-    if ($n -like "*$query*") { return 80 }
+    # One- and two-letter queries ("C", "OK") must match exactly or by token;
+    # substring matching would pick unrelated names like "Cancel".
+    if ($query.Length -ge 3 -and $n -like "*$query*") { return 80 }
     $qt = @($query.Split(' ') | Where-Object { $_ })
     $nt = @($n.Split(' ') | Where-Object { $_ })
     $score = 0
