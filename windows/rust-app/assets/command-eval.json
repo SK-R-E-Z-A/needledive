@@ -147,7 +147,8 @@
   },
   {
     "text": "Play some music",
-    "kind": "none"
+    "kind": "media_control",
+    "argument": "play_pause"
   },
   {
     "text": "Send a message to Alex",
@@ -393,5 +394,198 @@
     "text": "Type rust tutorial into the search box",
     "kind": "type_text",
     "argument": "rust tutorial"
+  },
+  {
+    "text": "Switch to VS Code",
+    "kind": "focus_window",
+    "argument": "VS Code"
+  },
+  {
+    "text": "Bring Chrome to the front",
+    "kind": "focus_window",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Focus Notepad",
+    "kind": "focus_window",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Undo",
+    "kind": "undo_action"
+  },
+  {
+    "text": "Undo that",
+    "kind": "undo_action"
+  },
+  {
+    "text": "Reopen Notepad",
+    "kind": "reopen_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Reopen last app",
+    "kind": "undo_action"
+  },
+  {
+    "text": "Turn up the volume",
+    "kind": "volume_control",
+    "argument": "up"
+  },
+  {
+    "text": "Volume down",
+    "kind": "volume_control",
+    "argument": "down"
+  },
+  {
+    "text": "Mute",
+    "kind": "volume_control",
+    "argument": "mute"
+  },
+  {
+    "text": "Pause the music",
+    "kind": "media_control",
+    "argument": "play_pause"
+  },
+  {
+    "text": "Next track",
+    "kind": "media_control",
+    "argument": "next"
+  },
+  {
+    "text": "Previous song",
+    "kind": "media_control",
+    "argument": "previous"
+  },
+  {
+    "text": "Stop music",
+    "kind": "media_control",
+    "argument": "stop"
+  },
+  {
+    "text": "Lock the computer",
+    "kind": "lock_pc"
+  },
+  {
+    "text": "Copy",
+    "kind": "copy_clipboard"
+  },
+  {
+    "text": "Copy that",
+    "kind": "copy_clipboard"
+  },
+  {
+    "text": "Paste",
+    "kind": "paste_clipboard"
+  },
+  {
+    "text": "Paste the clipboard",
+    "kind": "paste_clipboard"
+  },
+  {
+    "text": "Remind me in 10 minutes to stretch",
+    "kind": "remind_me",
+    "argument": "stretch"
+  },
+  {
+    "text": "Set a timer for 5m",
+    "kind": "remind_me",
+    "argument": "Reminder"
+  },
+  {
+    "text": "Remind me to call mom in 30 seconds",
+    "kind": "remind_me",
+    "argument": "call mom"
+  },
+  {
+    "text": "Remind me in half an hour to take a break",
+    "kind": "remind_me",
+    "argument": "take a break"
+  },
+  {
+    "text": "Run routine morning setup",
+    "kind": "run_routine",
+    "argument": "morning setup"
+  },
+  {
+    "text": "Start routine deep work",
+    "kind": "run_routine",
+    "argument": "deep work"
+  },
+  {
+    "text": "Snap Notepad to the left",
+    "kind": "resize_window",
+    "argument": "left"
+  },
+  {
+    "text": "Move the window to the right half",
+    "kind": "resize_window",
+    "argument": "right"
+  },
+  {
+    "text": "Put Chrome on the next monitor",
+    "kind": "resize_window",
+    "argument": "next-monitor"
+  },
+  {
+    "text": "Send Notepad to monitor 2",
+    "kind": "resize_window",
+    "argument": "monitor:2"
+  },
+  {
+    "text": "Move the window to the previous monitor",
+    "kind": "resize_window",
+    "argument": "prev-monitor"
+  },
+  {
+    "text": "Play Shape of You",
+    "kind": "play_music",
+    "argument": "Shape of You"
+  },
+  {
+    "text": "Play songs by Adele",
+    "kind": "play_music",
+    "argument": "Adele"
+  },
+  {
+    "text": "Play the song Hello on Spotify",
+    "kind": "play_music",
+    "argument": "Hello"
+  },
+  {
+    "text": "Fill the form",
+    "kind": "fill_form"
+  },
+  {
+    "text": "Fill in the form for me",
+    "kind": "fill_form"
+  },
+  {
+    "text": "Fill the form and overwrite existing fields",
+    "kind": "fill_form"
+  },
+  {
+    "text": "Complete the form",
+    "kind": "fill_form"
+  },
+  {
+    "text": "Remember my email is john@example.com",
+    "kind": "update_profile",
+    "argument": "email"
+  },
+  {
+    "text": "Save my phone number as 555 0100",
+    "kind": "update_profile",
+    "argument": "phone"
+  },
+  {
+    "text": "My city is Paris",
+    "kind": "update_profile",
+    "argument": "city"
+  },
+  {
+    "text": "Forget my email",
+    "kind": "update_profile",
+    "argument": "email"
   }
 ]

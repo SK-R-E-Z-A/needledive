@@ -3,11 +3,14 @@ use crate::{
     cactus::{self, Cactus, Proposal},
     learning::{Learning, Term},
     memory::Memory,
-    models, screen, tray, vlm, win,
+    models,
+    profile::Profile,
+    screen, system, tray, vlm, win,
 };
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -19,6 +22,70 @@ use std::{
 const ORB_WINDOW: f32 = 100.0;
 /// Gap in logical points between the orb window and the screen work-area edge.
 const ORB_MARGIN: f32 = 12.0;
+/// Speech-language presets offered in Settings (blank = auto-detect).
+const SPEECH_LANGUAGES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("pl", "Polish"),
+    ("ru", "Russian"),
+    ("uk", "Ukrainian"),
+    ("tr", "Turkish"),
+    ("ar", "Arabic"),
+    ("hi", "Hindi"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("vi", "Vietnamese"),
+    ("", "Auto-detect"),
+];
+/// Music services offered for "play <song or artist>" (opened in the default browser).
+pub(crate) const MUSIC_SERVICES: &[(&str, &str)] = &[
+    ("youtube", "YouTube (plays the top result)"),
+    ("youtube_music", "YouTube Music"),
+    ("spotify", "Spotify web"),
+    ("apple_music", "Apple Music"),
+];
+/// Push-to-talk hotkey presets supported by the parser.
+const HOTKEY_PRESETS: &[&str] = &[
+    "Ctrl+Alt+Space",
+    "Ctrl+Shift+Space",
+    "Ctrl+Alt+D",
+    "Ctrl+Alt+F8",
+    "Ctrl+Alt+F9",
+    "Ctrl+Shift+F9",
+    "F9",
+    "F10",
+    "CapsLock",
+];
+const RELEASES_URL: &str = "https://github.com/SK-R-E-Z-A/needledive/releases/latest";
+/// Most recent commands kept for the history list.
+const HISTORY_LIMIT: usize = 40;
+
+/// One executed command with its transcript, proposal and outcome for the history list.
+#[derive(Clone)]
+struct HistoryEntry {
+    transcript: String,
+    proposal: Option<Proposal>,
+    label: String,
+    outcome: String,
+    success: bool,
+}
+/// What an "undo" can reverse.
+#[derive(Clone)]
+enum UndoOp {
+    Closed(String),
+    Opened(String),
+}
+#[derive(Clone)]
+struct Reminder {
+    due: Instant,
+    text: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -130,6 +197,14 @@ struct Settings {
     startup_mode: StartupMode,
     setup_done: bool,
     vlm: vlm::VlmConfig,
+    input_device: String,
+    hotkey: String,
+    hotkey_enabled: bool,
+    dictation_mode: bool,
+    start_with_windows: bool,
+    sounds_enabled: bool,
+    toasts_enabled: bool,
+    music_service: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -154,6 +229,14 @@ impl Default for Settings {
             startup_mode: StartupMode::Full,
             setup_done: false,
             vlm: vlm::VlmConfig::default(),
+            input_device: String::new(),
+            hotkey: "Ctrl+Alt+Space".into(),
+            hotkey_enabled: false,
+            dictation_mode: false,
+            start_with_windows: false,
+            sounds_enabled: true,
+            toasts_enabled: true,
+            music_service: "youtube".into(),
         }
     }
 }
@@ -210,11 +293,15 @@ enum Event {
     Suggestion(Result<Option<Proposal>, String>),
     Models(bool, Result<Vec<String>, String>),
     VlmSetup(Result<String, String>),
+    Hotkey,
+    MicTest(Result<String, String>),
+    Update(Result<Option<String>, String>),
 }
 enum Pending {
     Action(Proposal),
     SaveFile(PathBuf, String),
     ImportMemory(Memory),
+    ImportLearning(Learning),
 }
 
 pub struct App {
@@ -230,6 +317,10 @@ pub struct App {
     settings: Settings,
     memory: Memory,
     learning: Learning,
+    profile: Profile,
+    profile_new_field: String,
+    profile_new_value: String,
+    previous_window: isize,
     root: PathBuf,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
@@ -265,6 +356,24 @@ pub struct App {
     teach_heard: String,
     teach_intended: String,
     started: Instant,
+    hotkey: Option<system::Hotkey>,
+    history: Vec<HistoryEntry>,
+    history_index: Option<usize>,
+    undo_stack: Vec<UndoOp>,
+    reminders: Vec<Reminder>,
+    routine_queue: VecDeque<String>,
+    routine_running: Option<String>,
+    dictating: bool,
+    test_capture: Option<audio::Capture>,
+    test_result: String,
+    input_devices: Vec<String>,
+    learning_path: String,
+    update_busy: bool,
+    update_latest: Option<String>,
+    update_status: String,
+    hotkey_pressed: bool,
+    routine_name: String,
+    routine_steps: String,
 }
 impl App {
     pub fn new(ctx: egui::Context) -> Self {
@@ -272,9 +381,22 @@ impl App {
         let settings = load_settings(&root);
         let memory = Memory::load(&root.join("memory.json"));
         let learning = Learning::load(&root.join("learning.json"));
+        let profile = Profile::load(&root.join("profile.json"));
         let (tx, rx) = mpsc::channel();
         let tray_result = tray::Tray::new(ctx.clone());
         let tray_error = tray_result.as_ref().err().cloned();
+        let initial_hotkey = if settings.hotkey_enabled {
+            settings.hotkey.clone()
+        } else {
+            String::new()
+        };
+        let hotkey_tx = tx.clone();
+        let hotkey_ctx = ctx.clone();
+        let hotkey = Some(system::spawn_hotkey(&initial_hotkey, move || {
+            let _ = hotkey_tx.send(Event::Hotkey);
+            hotkey_ctx.request_repaint();
+        }));
+        let learning_path = root.join("learning-export.json").display().to_string();
         if settings.always_on_top {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                 egui::WindowLevel::AlwaysOnTop,
@@ -299,6 +421,10 @@ impl App {
             settings,
             memory,
             learning,
+            profile,
+            profile_new_field: String::new(),
+            profile_new_value: String::new(),
+            previous_window: 0,
             root,
             tx,
             rx,
@@ -336,9 +462,127 @@ impl App {
             teach_heard: String::new(),
             teach_intended: String::new(),
             started: Instant::now(),
+            hotkey,
+            history: Vec::new(),
+            history_index: None,
+            undo_stack: Vec::new(),
+            reminders: Vec::new(),
+            routine_queue: VecDeque::new(),
+            routine_running: None,
+            dictating: false,
+            test_capture: None,
+            test_result: String::new(),
+            input_devices: audio::input_devices(),
+            learning_path,
+            update_busy: false,
+            update_latest: None,
+            update_status: format!("Installed version v{}", env!("CARGO_PKG_VERSION")),
+            hotkey_pressed: false,
+            routine_name: String::new(),
+            routine_steps: String::new(),
         };
         app.check_models(false);
         app
+    }
+    /// Applies the hotkey setting immediately (blank spec unregisters it).
+    fn sync_hotkey(&mut self) {
+        let spec = if self.settings.hotkey_enabled {
+            self.settings.hotkey.clone()
+        } else {
+            String::new()
+        };
+        let parsed = system::parse_hotkey(&spec);
+        if parsed.is_none() && !spec.trim().is_empty() {
+            self.status = format!("Unsupported hotkey: {}", self.settings.hotkey);
+        }
+        let ok = self.hotkey.as_ref().is_some_and(|h| h.set(&spec));
+        if parsed.is_some() && !ok {
+            self.status = format!(
+                "Hotkey {} is already used by another app — pick another",
+                self.settings.hotkey
+            );
+        }
+    }
+    /// Handles the global push-to-talk hotkey: toggles recording on and off.
+    fn on_hotkey(&mut self, ctx: &egui::Context) {
+        if self.capture.is_some() {
+            self.listen();
+            return;
+        }
+        if self.busy || self.pending.is_some() || self.test_capture.is_some() {
+            return;
+        }
+        self.dictating = self.settings.dictation_mode;
+        self.continuous_active = false;
+        self.wake_capture = None;
+        self.listen();
+        if self.capture.is_none() {
+            self.dictating = false;
+        } else if self.settings.toasts_enabled && self.compact {
+            system::toast(
+                "NeedleDive",
+                if self.dictating {
+                    "Dictating — press the hotkey again or pause to finish"
+                } else {
+                    "Listening — press the hotkey again or pause to send"
+                },
+            );
+        }
+        ctx.request_repaint();
+    }
+    fn start_test_mic(&mut self) {
+        if self.test_capture.is_some() {
+            self.test_capture = None;
+            return;
+        }
+        let cfg = audio::EndpointConfig {
+            threshold: self.settings.endpoint_threshold.clamp(0.002, 0.1),
+            silence_ms: 1500,
+        };
+        match audio::start_with_config_device(cfg, Some(&self.settings.input_device)) {
+            Ok(c) => {
+                self.test_capture = Some(c);
+                self.test_result = "Speak a test phrase…".into();
+            }
+            Err(e) => self.test_result = format!("Microphone: {e}"),
+        }
+    }
+    fn advance_routine(&mut self) {
+        let Some(name) = self.routine_running.clone() else {
+            return;
+        };
+        if self.pending.is_some() || self.busy {
+            return;
+        }
+        if let Some(step) = self.routine_queue.pop_front() {
+            self.status = format!("Routine {name} · {step}");
+            self.interpret(step);
+        } else {
+            self.routine_running = None;
+            self.status = format!("Routine “{name}” finished");
+        }
+    }
+    fn stop_routine(&mut self, note: &str) {
+        if let Some(name) = self.routine_running.take() {
+            self.routine_queue.clear();
+            self.status = format!("Routine “{name}” stopped: {note}");
+        }
+    }
+    fn push_history(&mut self, p: Option<&Proposal>, outcome: String, success: bool) {
+        if self.history.len() >= HISTORY_LIMIT {
+            self.history.remove(0);
+        }
+        let label = p
+            .map(|p| p.label().replace('\n', " "))
+            .unwrap_or_default();
+        self.history.push(HistoryEntry {
+            transcript: self.transcript.clone(),
+            proposal: p.cloned(),
+            label,
+            outcome,
+            success,
+        });
+        self.history_index = Some(self.history.len() - 1);
     }
     fn check_models(&self, download: bool) {
         let root = self.root.clone();
@@ -384,6 +628,24 @@ impl App {
         if let Err(e) = self.learning.save(&self.root.join("learning.json")) {
             self.status = e;
         }
+    }
+    fn save_profile(&mut self) {
+        if let Err(e) = self.profile.save(&self.root.join("profile.json")) {
+            self.status = e;
+        }
+    }
+    /// Types into the focused box of the foreground window. When NeedleDive itself is
+    /// foreground (orb, full window), returns to the last external window first.
+    fn type_into_focused(&self, text: &str) -> Result<String, String> {
+        let fg = win::foreground_window();
+        if win::is_own_window(fg)
+            && win::is_window(self.previous_window)
+            && !win::is_own_window(self.previous_window)
+        {
+            win::bring_to_front(self.previous_window as *mut std::ffi::c_void);
+            std::thread::sleep(Duration::from_millis(180));
+        }
+        actions::type_unicode(text)
     }
     fn learn_keywords(&self) -> Vec<String> {
         self.learning.keywords(96)
@@ -493,13 +755,26 @@ impl App {
                     let language = self.settings.speech_language.clone();
                     let project = self.settings.project.clone();
                     let learn = self.settings.learn_routines;
+                    let dictate = self.dictating;
                     self.busy = true;
-                    self.status = "Transcribing and interpreting…".into();
+                    self.status = if dictate {
+                        "Transcribing dictation…".into()
+                    } else {
+                        "Transcribing and interpreting…".into()
+                    };
                     std::thread::spawn(move || {
                         let result = (|| {
                             let heard = cactus.transcribe(wav.path(), &keywords, &language)?;
                             let learned = learning.apply(&heard);
                             let text = actions::correct_voice_app(&learned);
+                            if dictate {
+                                return Ok((heard, text, None));
+                            }
+                            if let Some((name, steps)) = memory.find_sequence(&text) {
+                                if !steps.is_empty() {
+                                    return Ok((heard, text, Some(Proposal::RunRoutine(name))));
+                                }
+                            }
                             let cached = if learn {
                                 memory
                                     .routine(&project, &text)
@@ -520,16 +795,29 @@ impl App {
                         let _ = tx.send(Event::Voice(result));
                     });
                 }
-                Err(e) => self.status = e,
+                Err(e) => {
+                    self.status = e;
+                    self.dictating = false;
+                }
             }
         } else if !self.busy {
             self.wake_capture = None;
-            match audio::start_with_config(self.endpoint_config()) {
+            match audio::start_with_config_device(self.endpoint_config(), Some(&self.settings.input_device)) {
                 Ok(c) => {
                     self.capture = Some(c);
-                    self.status = "Listening · click to send".into();
+                    if self.settings.sounds_enabled {
+                        system::beep(system::Beep::Start);
+                    }
+                    self.status = if self.dictating {
+                        "Dictating · speak now".into()
+                    } else {
+                        "Listening · click to send".into()
+                    };
                 }
-                Err(e) => self.status = format!("Microphone: {e}"),
+                Err(e) => {
+                    self.status = format!("Microphone: {e}");
+                    self.dictating = false;
+                }
             }
         }
     }
@@ -542,6 +830,12 @@ impl App {
         let context = self.context();
         self.transcript = text.clone();
         self.heard.clear();
+        if let Some((name, steps)) = self.memory.find_sequence(&text) {
+            if !steps.is_empty() {
+                self.proposal(Some(Proposal::RunRoutine(name)));
+                return;
+            }
+        }
         if self.settings.learn_routines {
             if let Some(p) = self
                 .memory
@@ -571,6 +865,36 @@ impl App {
     }
     fn receive(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
+            if let Event::Hotkey = event {
+                self.hotkey_pressed = true;
+                continue;
+            }
+            if let Event::MicTest(result) = event {
+                self.test_result = match result {
+                    Ok(text) if text.trim().is_empty() => {
+                        "Heard no words — check the microphone and level meter.".into()
+                    }
+                    Ok(text) => format!("Microphone test heard: {text}"),
+                    Err(e) => format!("Microphone test failed: {e}"),
+                };
+                continue;
+            }
+            if let Event::Update(result) = event {
+                self.update_busy = false;
+                match result {
+                    Ok(Some(tag)) => {
+                        self.update_status = format!("Update available: {tag}");
+                        self.update_latest = Some(tag);
+                    }
+                    Ok(None) => {
+                        self.update_latest = None;
+                        self.update_status =
+                            format!("Up to date (v{})", env!("CARGO_PKG_VERSION"));
+                    }
+                    Err(e) => self.update_status = e,
+                }
+                continue;
+            }
             if let Event::Apps(result) = event {
                 self.apps_busy = false;
                 match result {
@@ -667,7 +991,22 @@ impl App {
                     let cleaned = cactus::clean_command(&text)
                         .trim_end_matches(['.', ',', '?', '!'])
                         .to_lowercase();
-                    if self.continuous_active
+                    if self.dictating {
+                        self.dictating = false;
+                        if text.trim().is_empty() {
+                            if !self.continuous_active {
+                                self.status = "Dictation: no speech recognized".into();
+                            }
+                        } else {
+                            self.status = match self.type_into_focused(&text) {
+                                Ok(msg) => format!("Dictated: {msg}"),
+                                Err(e) => format!("Dictation failed: {e}"),
+                            };
+                            if self.settings.sounds_enabled {
+                                system::beep(system::Beep::Done);
+                            }
+                        }
+                    } else if self.continuous_active
                         && matches!(cleaned.as_str(), "stop listening" | "go to sleep")
                     {
                         self.continuous_active = false;
@@ -682,6 +1021,7 @@ impl App {
                 }
                 Event::Text(Ok(action)) => self.proposal(action),
                 Event::Voice(Err(e)) | Event::Text(Err(e)) | Event::Screen(Err(e)) => {
+                    self.dictating = false;
                     self.status = e
                 }
                 Event::Search(Ok(files)) => {
@@ -697,9 +1037,13 @@ impl App {
                     self.status = "No suitable fact proposed. Write one manually in Memory.".into()
                 }
                 Event::Suggestion(Err(e)) => self.status = e,
-                Event::Models(..) | Event::Apps(_) | Event::Wake(_) | Event::VlmSetup(_) => {
-                    unreachable!()
-                }
+                Event::Models(..)
+                | Event::Apps(_)
+                | Event::Wake(_)
+                | Event::VlmSetup(_)
+                | Event::Hotkey
+                | Event::MicTest(_)
+                | Event::Update(_) => unreachable!(),
                 Event::Screen(Ok(text)) => {
                     self.screen_text = text;
                     self.tab = 1;
@@ -724,10 +1068,35 @@ impl App {
                 | Proposal::SettingsPage(_)
                 | Proposal::Search(_)
                 | Proposal::Screen
-                | Proposal::Scroll(_)),
+                | Proposal::Scroll(_)
+                | Proposal::Focus(_)
+                | Proposal::Undo
+                | Proposal::Reopen(_)
+                | Proposal::Volume(_)
+                | Proposal::Media(_)
+                | Proposal::Copy
+                | Proposal::Paste
+                | Proposal::Remind { .. }
+                | Proposal::RunRoutine(_)
+                | Proposal::PlayMusic(_)
+                | Proposal::FillForm { .. }
+                | Proposal::ProfileUpdate { .. }),
             ) if self.settings.autonomy == 1 => self.execute(p),
-            Some(p) => self.pending = Some(Pending::Action(p)),
-            None => self.status = "No supported action identified.".into(),
+            Some(p) => {
+                if self.settings.sounds_enabled {
+                    system::beep(system::Beep::Confirm);
+                }
+                self.pending = Some(Pending::Action(p));
+            }
+            None => {
+                let outcome = "No supported action identified".to_owned();
+                self.push_history(None, outcome.clone(), false);
+                if self.routine_running.is_some() {
+                    self.stop_routine(&outcome);
+                } else {
+                    self.status = outcome;
+                }
+            }
         }
     }
     fn report(&mut self, result: Result<String, String>) {
@@ -736,6 +1105,8 @@ impl App {
     fn execute(&mut self, p: Proposal) {
         let mut succeeded = false;
         let snapshot = p.clone();
+        self.push_history(Some(&p), String::new(), false);
+        let history_index = self.history_index;
         match p {
             Proposal::Calculator | Proposal::Notepad => {
                 let exe = if matches!(p, Proposal::Calculator) {
@@ -746,6 +1117,12 @@ impl App {
                 self.status = match Command::new(exe).spawn() {
                     Ok(_) => {
                         succeeded = true;
+                        let name = if matches!(p, Proposal::Calculator) {
+                            "Calculator"
+                        } else {
+                            "Notepad"
+                        };
+                        self.push_undo(UndoOp::Opened(name.into()));
                         format!("Opened {exe}")
                     }
                     Err(e) => e.to_string(),
@@ -760,11 +1137,17 @@ impl App {
             Proposal::Application(name) => {
                 let r = actions::open_application(&name);
                 succeeded = r.is_ok();
+                if succeeded {
+                    self.push_undo(UndoOp::Opened(name));
+                }
                 self.report(r);
             }
             Proposal::Close(name) => {
                 let r = actions::close_application(&name);
                 succeeded = r.is_ok();
+                if succeeded {
+                    self.push_undo(UndoOp::Closed(name));
+                }
                 self.report(r);
             }
             Proposal::Resize { target, action } => {
@@ -778,7 +1161,10 @@ impl App {
                 self.report(r);
             }
             Proposal::TypeText { target, text } => {
-                let r = actions::type_in_element(target.as_deref(), &text);
+                let r = match target.as_deref() {
+                    Some(t) => actions::type_in_element(Some(t), &text),
+                    None => self.type_into_focused(&text),
+                };
                 succeeded = r.is_ok();
                 self.report(r);
             }
@@ -823,6 +1209,143 @@ impl App {
                 succeeded = r.is_ok();
                 self.report(r);
             }
+            Proposal::Focus(name) => {
+                let r = actions::focus_window(&name);
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::Undo => match self.undo_stack.pop() {
+                Some(UndoOp::Closed(name)) => {
+                    let r = actions::open_application(&name);
+                    succeeded = r.is_ok();
+                    if succeeded {
+                        self.push_undo(UndoOp::Opened(name));
+                    }
+                    self.report(r);
+                }
+                Some(UndoOp::Opened(name)) => {
+                    let r = actions::close_application(&name);
+                    succeeded = r.is_ok();
+                    if succeeded {
+                        self.push_undo(UndoOp::Closed(name));
+                    }
+                    self.report(r);
+                }
+                None => self.status = "Nothing to undo yet".into(),
+            },
+            Proposal::Reopen(name) => {
+                let key = name.trim().to_lowercase();
+                let matched = self.undo_stack.iter().rposition(|op| match op {
+                    UndoOp::Closed(n) => {
+                        let n = n.trim().to_lowercase();
+                        n == key || n.contains(&key) || key.contains(&n)
+                    }
+                    UndoOp::Opened(_) => false,
+                });
+                let target = match matched {
+                    Some(i) => match self.undo_stack.remove(i) {
+                        UndoOp::Closed(n) => n,
+                        UndoOp::Opened(_) => name.clone(),
+                    },
+                    None => name.clone(),
+                };
+                let r = actions::open_application(&target);
+                succeeded = r.is_ok();
+                if succeeded {
+                    self.push_undo(UndoOp::Opened(target));
+                }
+                self.report(r);
+            }
+            Proposal::Volume(action) => {
+                let r = actions::volume(&action);
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::Media(action) => {
+                let r = actions::media(&action);
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::Lock => {
+                let r = actions::lock_pc();
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::Copy => {
+                let r = actions::copy_selection();
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::Paste => {
+                let r = actions::paste_clipboard();
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::Remind { seconds, text } => {
+                self.reminders.push(Reminder {
+                    due: Instant::now() + Duration::from_secs(seconds),
+                    text: text.clone(),
+                });
+                succeeded = true;
+                self.status = format!(
+                    "Reminder set for {}: {text}",
+                    cactus::format_duration(seconds)
+                );
+            }
+            Proposal::RunRoutine(name) => match self.memory.find_sequence(&name) {
+                Some((key, steps)) if !steps.is_empty() => {
+                    self.routine_running = Some(key.clone());
+                    self.routine_queue = steps.into_iter().collect();
+                    succeeded = true;
+                    self.status = format!("Running routine “{key}”…");
+                }
+                _ => {
+                    self.status = format!(
+                        "No saved routine named “{name}”. Add one in the Workspace tab."
+                    );
+                }
+            },
+            Proposal::PlayMusic(query) => {
+                let service = actions::MusicService::parse(&self.settings.music_service);
+                let r = actions::play_music(&query, service);
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::FillForm { overwrite } => {
+                let r = actions::fill_form(&self.profile, overwrite);
+                succeeded = r.is_ok();
+                self.report(r);
+            }
+            Proposal::ProfileUpdate { field, value } => match value {
+                Some(value) => match self.profile.set(&field, &value) {
+                    Ok(canonical) => {
+                        self.save_profile();
+                        succeeded = true;
+                        let stored = self.profile.resolved(&canonical).unwrap_or_default();
+                        self.status = format!(
+                            "Saved {canonical} in the personal profile ({})",
+                            Profile::mask(&stored)
+                        );
+                    }
+                    Err(e) => self.status = e,
+                },
+                None => {
+                    let canonical = crate::profile::canonical_field(&field);
+                    match self.profile.remove(&field) {
+                        Some(name) => {
+                            self.save_profile();
+                            succeeded = true;
+                            self.status = format!("Removed {name} from the personal profile");
+                        }
+                        None => {
+                            self.status = match canonical {
+                                Some(name) => format!("No {name} saved in the personal profile"),
+                                None => format!("No profile field named “{field}”"),
+                            };
+                        }
+                    }
+                }
+            },
             Proposal::Search(query) => {
                 let tx = self.tx.clone();
                 let root = PathBuf::from(&self.settings.project_folder);
@@ -838,6 +1361,31 @@ impl App {
             self.record_successful_routine(&snapshot);
             self.observe_usage(&snapshot);
         }
+        if let Some(entry) = history_index.and_then(|i| self.history.get_mut(i)) {
+            entry.success = succeeded;
+            entry.outcome = if self.status.trim().is_empty() {
+                if succeeded { "Done".into() } else { "Failed".into() }
+            } else {
+                self.status.clone()
+            };
+        }
+        if self.settings.sounds_enabled {
+            system::beep(if succeeded {
+                system::Beep::Done
+            } else {
+                system::Beep::Error
+            });
+        }
+        if self.settings.toasts_enabled && self.compact && succeeded {
+            system::toast("NeedleDive", &self.status);
+        }
+        self.advance_routine();
+    }
+    fn push_undo(&mut self, op: UndoOp) {
+        if self.undo_stack.len() >= 20 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(op);
     }
     fn confirm(&mut self, p: Pending) {
         match p {
@@ -862,6 +1410,11 @@ impl App {
                 }
                 self.memory.consolidate();
                 self.save_memory();
+            }
+            Pending::ImportLearning(other) => {
+                self.learning.merge(other);
+                self.save_learning();
+                self.status = "Learning data merged".into();
             }
         }
     }
@@ -1117,6 +1670,7 @@ impl App {
             Some(MENU_BACKGROUND) => self.enter_background(ctx),
             Some(MENU_CANCEL_RECORDING) => {
                 self.capture = None;
+                self.dictating = false;
                 self.continuous_active = false;
                 self.status = "Recording canceled".into();
             }
@@ -1411,6 +1965,7 @@ impl App {
             });
             if self.capture.is_some() && ui.button("Cancel recording").clicked() {
                 self.capture = None;
+                self.dictating = false;
                 self.continuous_active = false;
                 self.status = "Recording canceled".into();
             } else if self.continuous_active {
@@ -1453,8 +2008,94 @@ impl App {
             {
                 self.interpret(self.command.clone());
             }
+            if ui
+                .add_enabled(
+                    !self.busy
+                        && self.capture.is_none()
+                        && self.pending.is_none()
+                        && self.test_capture.is_none(),
+                    egui::Button::new("Dictate into focused app"),
+                )
+                .on_hover_text("Speak and the transcript is typed into the window that has focus. The hotkey does the same when dictation mode is on.")
+                .clicked()
+            {
+                self.dictating = true;
+                self.listen();
+                if self.capture.is_none() {
+                    self.dictating = false;
+                }
+            }
+            if ui
+                .add_enabled(
+                    !self.busy
+                        && self.capture.is_none()
+                        && self.pending.is_none()
+                        && self.test_capture.is_none(),
+                    egui::Button::new("Fill the form"),
+                )
+                .on_hover_text("Fill matching fields in the active window from the personal profile in the Memory tab. Existing text is kept unless you say “fill the form overwrite”.")
+                .clicked()
+            {
+                self.proposal(Some(Proposal::FillForm { overwrite: false }));
+            }
         });
-        ui.label("Try “open Calculator” or “remember that …”");
+        ui.label("Try “open Calculator”, “play Shape of You”, “remember my email is …”, “fill the form”, “type … into the box” or “remind me in 10 minutes to stretch”");
+        if !self.history.is_empty() {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Command history").strong());
+                if ui.small_button("Clear history").clicked() {
+                    self.history.clear();
+                    self.history_index = None;
+                }
+            });
+            let mut rerun: Option<usize> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("command_history")
+                .max_height(200.0)
+                .show(ui, |ui| {
+                    for (i, entry) in self.history.iter().enumerate().rev() {
+                        ui.horizontal(|ui| {
+                            let said: String = entry.transcript.chars().take(40).collect();
+                            let action = if entry.label.is_empty() {
+                                "no action"
+                            } else {
+                                entry.label.as_str()
+                            };
+                            let action: String = action.chars().take(48).collect();
+                            let outcome: String = if entry.outcome.is_empty() {
+                                "…".into()
+                            } else {
+                                entry.outcome.chars().take(60).collect()
+                            };
+                            let line = format!("“{said}” → {action} → {outcome}");
+                            let color = if entry.outcome.is_empty() {
+                                Color32::GRAY
+                            } else if entry.success {
+                                Color32::from_rgb(140, 220, 160)
+                            } else {
+                                Color32::from_rgb(240, 150, 150)
+                            };
+                            ui.label(RichText::new(line).color(color));
+                            if ui.small_button("Re-run").clicked() {
+                                rerun = Some(i);
+                            }
+                        });
+                    }
+                });
+            if let Some(i) = rerun {
+                if self.busy || self.pending.is_some() || self.capture.is_some() {
+                    self.status = "Finish the current command before re-running history.".into();
+                } else if let Some(entry) = self.history.get(i).cloned() {
+                    self.transcript = entry.transcript.clone();
+                    self.heard.clear();
+                    match entry.proposal {
+                        Some(p) => self.proposal(Some(p)),
+                        None => self.interpret(entry.transcript),
+                    }
+                }
+            }
+        }
         ctx.request_repaint_after(Duration::from_millis(33));
     }
     fn workspace_ui(&mut self, ui: &mut egui::Ui) {
@@ -1635,6 +2276,81 @@ impl App {
                 self.pending = Some(Pending::SaveFile(path.clone(), self.editor.clone()));
             }
         }
+        ui.separator();
+        ui.label(RichText::new("Multi-step routines").strong());
+        ui.small("Each line is a command run in order, e.g. “open project” then “open file README.md”. Run a saved routine by saying “run routine <name>” or with the Run button. Risky steps still follow your autonomy setting.");
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.text_edit_singleline(&mut self.routine_name);
+        });
+        ui.add(
+            egui::TextEdit::multiline(&mut self.routine_steps)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("One command per line"),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Save routine").clicked() {
+                let steps: Vec<String> = self
+                    .routine_steps
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if self.memory.save_sequence(&self.routine_name, &steps) {
+                    self.save_memory();
+                    self.status = format!("Routine “{}” saved", self.routine_name.trim());
+                } else {
+                    self.status = "Enter a routine name (not starting with “run ”) and at least one step (max 12 steps, 300 characters each).".into();
+                }
+            }
+            if ui.button("Remove routine").clicked() {
+                if self.memory.remove_sequence(&self.routine_name) {
+                    self.save_memory();
+                    self.status = format!("Routine “{}” removed", self.routine_name.trim());
+                } else {
+                    self.status = "No saved routine with that name.".into();
+                }
+            }
+        });
+        let names: Vec<String> = self.memory.sequences.keys().cloned().collect();
+        if names.is_empty() {
+            ui.small("No routines saved yet.");
+        } else {
+            ui.label("Saved routines");
+            let mut run: Option<String> = None;
+            let mut load: Option<(String, String)> = None;
+            for name in &names {
+                let steps = self.memory.sequences.get(name).cloned().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{name} · {} step{}",
+                        steps.len(),
+                        if steps.len() == 1 { "" } else { "s" }
+                    ));
+                    if ui.small_button("Run").clicked() {
+                        run = Some(name.clone());
+                    }
+                    if ui.small_button("Edit").clicked() {
+                        load = Some((name.clone(), steps.join("\n")));
+                    }
+                });
+            }
+            if let Some((name, steps)) = load {
+                self.routine_name = name;
+                self.routine_steps = steps;
+            }
+            if let Some(name) = run {
+                if self.busy || self.pending.is_some() {
+                    self.status = "Finish the current command before running a routine.".into();
+                } else {
+                    self.transcript = format!("run routine {name}");
+                    self.heard.clear();
+                    self.proposal(Some(Proposal::RunRoutine(name)));
+                }
+            }
+        }
     }
     fn memory_ui(&mut self, ui: &mut egui::Ui) {
         ui.label("Project");
@@ -1648,6 +2364,60 @@ impl App {
             size_kb,
             self.memory.limit_mb
         ));
+        ui.separator();
+        ui.label(RichText::new("Personal profile").strong());
+        ui.small("Stored locally in data/profile.json and only typed into forms when you ask to fill one. Say “remember my email is …”. Values are never sent to the model or added to learned vocabulary.");
+        let keys = self.profile.ordered_keys();
+        let mut save_profile = false;
+        let mut remove_profile: Option<String> = None;
+        for key in &keys {
+            ui.horizontal(|ui| {
+                ui.label(format!("{key}:"));
+                if let Some(value) = self.profile.fields.get_mut(key) {
+                    if ui.text_edit_singleline(value).changed() {
+                        save_profile = true;
+                    }
+                }
+                if ui.small_button("Remove").clicked() {
+                    remove_profile = Some(key.clone());
+                }
+            });
+        }
+        if save_profile {
+            self.save_profile();
+        }
+        if let Some(key) = remove_profile {
+            self.profile.fields.remove(&key);
+            self.save_profile();
+            self.status = format!("Removed {key} from the personal profile");
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.profile_new_field)
+                    .hint_text("Field (e.g. email, phone, address)")
+                    .desired_width(190.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.profile_new_value)
+                    .hint_text("Value")
+                    .desired_width(240.0),
+            );
+            if ui.button("Set").clicked() {
+                match self
+                    .profile
+                    .set(&self.profile_new_field, &self.profile_new_value)
+                {
+                    Ok(canonical) => {
+                        self.profile_new_field.clear();
+                        self.profile_new_value.clear();
+                        self.save_profile();
+                        self.status = format!("Saved {canonical} in the personal profile");
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+        });
+        ui.separator();
         ui.label("Write a concise fact to remember");
         ui.horizontal(|ui| {
             ui.label("Category");
@@ -1785,6 +2555,81 @@ impl App {
                 });
         });
         ui.separator();
+        ui.label(RichText::new("Microphone").strong());
+        let devices = self.input_devices.clone();
+        ui.horizontal(|ui| {
+            let selected = if self.settings.input_device.trim().is_empty() {
+                "System default".to_owned()
+            } else {
+                self.settings.input_device.clone()
+            };
+            egui::ComboBox::from_id_salt("input_device")
+                .selected_text(selected)
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(
+                            self.settings.input_device.trim().is_empty(),
+                            "System default",
+                        )
+                        .clicked()
+                    {
+                        self.settings.input_device.clear();
+                        self.persist_settings();
+                    }
+                    for name in &devices {
+                        if ui
+                            .selectable_label(self.settings.input_device == *name, name)
+                            .clicked()
+                        {
+                            self.settings.input_device = name.clone();
+                            self.persist_settings();
+                        }
+                    }
+                });
+            if ui.button("Refresh list").clicked() {
+                self.input_devices = audio::input_devices();
+                self.status = format!("Found {} microphone input(s)", self.input_devices.len());
+            }
+        });
+        if !self.settings.input_device.trim().is_empty()
+            && !self.input_devices.iter().any(|d| d == &self.settings.input_device)
+        {
+            ui.small(format!(
+                "Saved microphone “{}” is not connected right now; start listening again after connecting it or pick another device.",
+                self.settings.input_device
+            ));
+        }
+        let level = self
+            .test_capture
+            .as_ref()
+            .or(self.capture.as_ref())
+            .map(|c| c.level())
+            .unwrap_or(0.0);
+        ui.horizontal(|ui| {
+            ui.label("Input level");
+            ui.add(
+                egui::ProgressBar::new(level.clamp(0.0, 1.0))
+                    .desired_width(240.0)
+                    .text(format!("{:.0}%", level * 100.0)),
+            );
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .button(if self.test_capture.is_some() {
+                    "Stop microphone test"
+                } else {
+                    "Test microphone: say a phrase"
+                })
+                .clicked()
+            {
+                self.start_test_mic();
+            }
+            if !self.test_result.is_empty() {
+                ui.small(&self.test_result);
+            }
+        });
+        ui.separator();
         ui.label("Autonomy");
         ui.radio_value(
             &mut self.settings.autonomy,
@@ -1816,10 +2661,26 @@ impl App {
         );
         ui.horizontal(|ui| {
             ui.label("Speech language");
+            let current = self.settings.speech_language.trim().to_lowercase();
+            let label = SPEECH_LANGUAGES
+                .iter()
+                .find(|(code, _)| *code == current)
+                .map(|(_, name)| *name)
+                .unwrap_or("Custom");
+            egui::ComboBox::from_id_salt("speech_language_preset")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for (code, name) in SPEECH_LANGUAGES {
+                        if ui.selectable_label(current == *code, *name).clicked() {
+                            self.settings.speech_language = (*code).to_owned();
+                            self.persist_settings();
+                        }
+                    }
+                });
             ui.text_edit_singleline(&mut self.settings.speech_language)
                 .on_hover_text("Language code passed to the speech model, e.g. en. Leave blank to auto-detect.");
         });
-        ui.small("Force the speech model's language (e.g. en). Leave blank to auto-detect.");
+        ui.small("Pick a preset or type a language code. Leave blank to auto-detect.");
         ui.separator();
         let cont_toggled = ui.checkbox(
             &mut self.settings.continuous_listening,
@@ -1865,6 +2726,64 @@ impl App {
         ui.label(
             "Wake-word listening stays off unless enabled and started. A visible status and Stop control are shown whenever active.",
         );
+        ui.separator();
+        ui.label(RichText::new("Global push-to-talk hotkey").strong());
+        if ui
+            .checkbox(
+                &mut self.settings.hotkey_enabled,
+                "Enable global push-to-talk hotkey",
+            )
+            .changed()
+        {
+            self.sync_hotkey();
+            self.persist_settings();
+        }
+        ui.horizontal(|ui| {
+            ui.label("Hotkey");
+            let mut chosen: Option<String> = None;
+            let current = if self.settings.hotkey.trim().is_empty() {
+                "Off".to_owned()
+            } else {
+                self.settings.hotkey.trim().to_owned()
+            };
+            egui::ComboBox::from_id_salt("hotkey_preset")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for preset in HOTKEY_PRESETS {
+                        if ui
+                            .selectable_label(self.settings.hotkey == *preset, *preset)
+                            .clicked()
+                        {
+                            chosen = Some((*preset).to_owned());
+                        }
+                    }
+                });
+            if let Some(preset) = chosen {
+                self.settings.hotkey = preset;
+                self.sync_hotkey();
+                self.persist_settings();
+            }
+            if ui
+                .text_edit_singleline(&mut self.settings.hotkey)
+                .changed()
+                && self.settings.hotkey_enabled
+            {
+                self.sync_hotkey();
+                self.persist_settings();
+            }
+        });
+        ui.small("Press the hotkey in any app to start and stop recording. Combinations use Ctrl, Alt, Shift plus Space, a letter/digit, CapsLock or F1–F12 (e.g. Ctrl+Alt+Space or Ctrl+Shift+F9).");
+        if ui
+            .checkbox(
+                &mut self.settings.dictation_mode,
+                "Hotkey dictates into the focused window",
+            )
+            .changed()
+        {
+            self.persist_settings();
+        }
+        ui.small("When on, the hotkey transcribes your speech and types it into whatever window has focus instead of interpreting a command.");
+        ui.separator();
         ui.checkbox(
             &mut self.settings.learn_routines,
             "Learn repeated successful commands for faster matching",
@@ -1968,6 +2887,69 @@ impl App {
             self.learning.clear();
             self.save_learning();
         }
+        ui.label("Portable learning JSON path");
+        ui.text_edit_singleline(&mut self.learning_path);
+        ui.horizontal(|ui| {
+            if ui.button("Export learning").clicked() {
+                self.status = match serde_json::to_vec_pretty(&self.learning)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| {
+                        fs::write(&self.learning_path, b).map_err(|e| e.to_string())
+                    }) {
+                    Ok(_) => "Learning data exported".into(),
+                    Err(e) => e,
+                };
+            }
+            if ui.button("Review learning import").clicked() {
+                match fs::read(&self.learning_path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| {
+                        serde_json::from_slice::<Learning>(&b).map_err(|e| e.to_string())
+                    }) {
+                    Ok(l) => self.pending = Some(Pending::ImportLearning(l)),
+                    Err(e) => self.status = e,
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Play music service");
+            let selected = MUSIC_SERVICES
+                .iter()
+                .find(|(id, _)| *id == self.settings.music_service)
+                .map(|(_, name)| *name)
+                .unwrap_or("YouTube (plays the top result)");
+            egui::ComboBox::from_id_salt("music_service")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for (id, name) in MUSIC_SERVICES {
+                        if ui
+                            .selectable_label(self.settings.music_service == *id, *name)
+                            .clicked()
+                        {
+                            self.settings.music_service = (*id).to_owned();
+                            self.persist_settings();
+                        }
+                    }
+                });
+            ui.small("Used for “play <song or artist>”");
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(
+                    &mut self.settings.sounds_enabled,
+                    "Sounds for record start, completion and confirmation",
+                )
+                .changed()
+            {
+                self.persist_settings();
+            }
+            if ui
+                .checkbox(&mut self.settings.toasts_enabled, "Tray notifications (toasts)")
+                .changed()
+            {
+                self.persist_settings();
+            }
+        });
         if ui
             .checkbox(&mut self.settings.always_on_top, "Keep main window on top")
             .changed()
@@ -1999,6 +2981,29 @@ impl App {
         ui.small(
             "Drag the orb to snap it to the nearest screen corner. In orb and background mode, wake-word or continuous listening starts automatically when enabled. Pending confirmations always bring the full window back.",
         );
+        if ui
+            .checkbox(
+                &mut self.settings.start_with_windows,
+                "Start NeedleDive when I sign in to Windows",
+            )
+            .changed()
+        {
+            match system::set_start_with_windows(self.settings.start_with_windows) {
+                Ok(()) => {
+                    self.status = if self.settings.start_with_windows {
+                        "NeedleDive will start with Windows".into()
+                    } else {
+                        "Removed NeedleDive from Windows startup".into()
+                    };
+                }
+                Err(e) => {
+                    self.settings.start_with_windows = !self.settings.start_with_windows;
+                    self.status = e;
+                }
+            }
+            self.persist_settings();
+        }
+        ui.small("Only one NeedleDive instance runs at a time; launching it again brings the existing window forward.");
         ui.add(egui::Slider::new(&mut self.memory.limit_mb, 10..=2048).text("Memory limit (MB)"));
         ui.separator();
         ui.label(format!(
@@ -2031,6 +3036,37 @@ impl App {
             }
         });
         ui.label("Updates apply to the default model files. Custom paths remain unchanged.");
+        ui.separator();
+        ui.label(RichText::new("App updates").strong());
+        ui.small(&self.update_status);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !self.update_busy,
+                    egui::Button::new(if self.update_busy {
+                        "Checking for app updates…"
+                    } else {
+                        "Check for app updates"
+                    }),
+                )
+                .clicked()
+            {
+                self.update_busy = true;
+                self.update_status = "Checking GitHub Releases…".into();
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Event::Update(system::check_update()));
+                });
+            }
+            if self.update_latest.is_some()
+                && ui.button("Open release page").clicked()
+            {
+                self.status = match actions::open(std::ffi::OsStr::new(RELEASES_URL)) {
+                    Ok(()) => "Opened the latest release page in your browser".into(),
+                    Err(e) => e,
+                };
+            }
+        });
         ui.separator();
         ui.label("Optional vision model (VLM)");
         egui::ComboBox::from_id_salt("vlm_preset")
@@ -2075,13 +3111,74 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         // Re-check after winit applied the previous frame's viewport commands.
         self.sync_tool_window();
+        let fg = win::foreground_window();
+        if fg != 0 && !win::is_own_window(fg) {
+            self.previous_window = fg;
+        }
         self.receive();
+        if self.hotkey_pressed {
+            self.hotkey_pressed = false;
+            self.on_hotkey(ctx);
+        }
         if self.startup_pending {
             self.startup_pending = false;
             self.apply_startup_compact(ctx);
         }
-        if self.busy || self.apps_busy || self.model_busy || self.vlm_setup_busy {
+        if self.busy || self.apps_busy || self.model_busy || self.vlm_setup_busy || self.update_busy
+        {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if !self.reminders.is_empty() {
+            let now = Instant::now();
+            let mut fired = Vec::new();
+            self.reminders.retain(|r| {
+                if r.due <= now {
+                    fired.push(r.text.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            for text in fired {
+                self.status = format!("Reminder: {text}");
+                if self.settings.sounds_enabled {
+                    system::beep(system::Beep::Confirm);
+                }
+                if self.settings.toasts_enabled {
+                    system::toast("NeedleDive reminder", &text);
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if self.test_capture.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            let ended = self
+                .test_capture
+                .as_mut()
+                .is_some_and(|c| c.speech_finished() || c.seconds() >= 8.0);
+            if ended {
+                if self.test_capture.as_ref().is_some_and(|c| !c.heard_speech()) {
+                    self.test_capture = None;
+                    self.test_result =
+                        "No speech detected — check the microphone and level meter.".into();
+                } else if let Some(capture) = self.test_capture.take() {
+                    match capture.finish() {
+                        Ok(wav) => {
+                            let tx = self.tx.clone();
+                            let cactus = self.cactus();
+                            let keywords = self.learn_keywords();
+                            let language = self.settings.speech_language.clone();
+                            self.test_result = "Transcribing…".into();
+                            std::thread::spawn(move || {
+                                let res = cactus.transcribe(wav.path(), &keywords, &language);
+                                drop(wav);
+                                let _ = tx.send(Event::MicTest(res));
+                            });
+                        }
+                        Err(e) => self.test_result = format!("Microphone test failed: {e}"),
+                    }
+                }
+            }
         }
         let tray_events: Vec<_> = self
             .tray
@@ -2122,6 +3219,7 @@ impl eframe::App for App {
         }
         if ended && self.capture.as_ref().is_some_and(|c| !c.heard_speech()) {
             self.capture = None;
+            self.dictating = false;
             if !self.continuous_active {
                 self.status = "No speech detected · try again".into();
             }
@@ -2243,6 +3341,10 @@ impl eframe::App for App {
                 Pending::Action(p) => p.label(),
                 Pending::SaveFile(path, _) => format!("Replace contents of {}?", path.display()),
                 Pending::ImportMemory(m) => format!("Merge {} facts into memory?", m.facts.len()),
+                Pending::ImportLearning(l) => format!(
+                    "Merge {} learned corrections and vocabulary into learning data?",
+                    l.corrections.len()
+                ),
             };
             let mut accept = false;
             let mut cancel = false;
@@ -2262,6 +3364,7 @@ impl eframe::App for App {
                 }
             } else if cancel {
                 self.pending = None;
+                self.stop_routine("canceled");
                 self.status = "Canceled".into();
             }
         }

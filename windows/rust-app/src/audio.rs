@@ -127,10 +127,49 @@ where
         .map_err(|e| e.to_string())
 }
 
+/// Names of available microphone input devices, for the Settings picker.
+pub fn input_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut names = Vec::new();
+    if let Ok(devices) = host.input_devices() {
+        for device in devices {
+            if let Ok(name) = device.name() {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
+fn pick_input_device(name: Option<&str>) -> Result<cpal::Device, String> {
+    let host = cpal::default_host();
+    if let Some(wanted) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(devices) = host.input_devices() {
+            for device in devices {
+                if device.name().ok().as_deref() == Some(wanted) {
+                    return Ok(device);
+                }
+            }
+        }
+        return Err(format!(
+            "Microphone “{wanted}” was not found. Pick another in Settings."
+        ));
+    }
+    host.default_input_device().ok_or("No microphone found".into())
+}
+
 pub fn start_with_config(config: EndpointConfig) -> Result<Capture, String> {
-    let device = cpal::default_host()
-        .default_input_device()
-        .ok_or("No microphone found")?;
+    start_with_config_device(config, None)
+}
+
+/// Starts capture on a named input device (or the system default when blank).
+pub fn start_with_config_device(
+    config: EndpointConfig,
+    device_name: Option<&str>,
+) -> Result<Capture, String> {
+    let device = pick_input_device(device_name)?;
     let supported = device.default_input_config().map_err(|e| e.to_string())?;
     let format = supported.sample_format();
     let stream_config: cpal::StreamConfig = supported.into();
@@ -153,6 +192,24 @@ pub fn start_with_config(config: EndpointConfig) -> Result<Capture, String> {
 }
 
 impl Capture {
+    /// Current input loudness (RMS of the last ~100 ms), used for the live level meter.
+    pub fn level(&self) -> f32 {
+        let Ok(samples) = self.samples.lock() else {
+            return 0.0;
+        };
+        let channels = self.channels.max(1);
+        let frames = samples.len() / channels;
+        let take = (self.rate as usize / 10).max(1).min(frames);
+        if take == 0 {
+            return 0.0;
+        }
+        let start = (frames - take) * channels;
+        let sum: f32 = samples[start..start + take * channels]
+            .iter()
+            .map(|v| v * v)
+            .sum();
+        (sum / (take * channels) as f32).sqrt().clamp(0.0, 1.0)
+    }
     pub fn heard_speech(&self) -> bool {
         self.endpoint.heard_speech
     }

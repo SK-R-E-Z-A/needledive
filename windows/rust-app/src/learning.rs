@@ -320,6 +320,36 @@ impl Learning {
         self.vocabulary.clear();
     }
 
+    /// Merges learning data from an imported file, keeping the higher count for duplicates.
+    pub fn merge(&mut self, other: Learning) {
+        for incoming in other.corrections {
+            if let Some(existing) = self.corrections.iter_mut().find(|c| {
+                c.heard == incoming.heard && normalize_phrase(&c.intended) == normalize_phrase(&incoming.intended)
+            }) {
+                if incoming.count > existing.count {
+                    existing.count = incoming.count;
+                    existing.intended = incoming.intended;
+                }
+                existing.updated = existing.updated.max(incoming.updated);
+            } else {
+                self.corrections.push(incoming);
+            }
+        }
+        self.prune_corrections();
+        for (key, incoming) in other.vocabulary {
+            match self.vocabulary.get_mut(&key) {
+                Some(existing) if existing.count >= incoming.count => {
+                    existing.updated = existing.updated.max(incoming.updated);
+                }
+                Some(existing) => *existing = incoming,
+                None => {
+                    self.vocabulary.insert(key, incoming);
+                }
+            }
+        }
+        self.prune_vocabulary();
+    }
+
     /// Rewrites learned mishearings in a transcript, preferring the longest phrase.
     pub fn apply(&self, text: &str) -> String {
         if !self.enabled || self.corrections.is_empty() || text.trim().is_empty() {
@@ -691,6 +721,22 @@ mod tests {
         assert!(!learning.learn_pair("open crome", "Open Chrome").0);
         assert!(!learning.observe("open Chrome widgets", &[]));
         assert!(learning.keywords(10).is_empty());
+    }
+
+    #[test]
+    fn merges_imported_learning() {
+        let mut a = Learning::default();
+        a.add_explicit("breath", "Brave");
+        a.observe("open Brave browser", &[]);
+        let mut b = Learning::default();
+        b.add_explicit("breath", "Brave");
+        b.add_explicit("notbook", "Notebook");
+        b.observe("open Notebook", &[]);
+        a.merge(b);
+        assert_eq!(a.corrections.len(), 2);
+        assert!(a.corrections.iter().any(|c| c.heard == "notbook"));
+        assert!(a.vocabulary.contains_key("notebook"));
+        assert_eq!(a.apply("open notbook"), "open Notebook");
     }
 
     #[test]

@@ -7,7 +7,9 @@ mod eval;
 mod learning;
 mod memory;
 mod models;
+mod profile;
 mod screen;
+mod system;
 mod tray;
 mod vlm;
 mod win;
@@ -62,6 +64,12 @@ fn main() -> eframe::Result<()> {
         if let Err(error) = self_test() {
             eprintln!("{error}");
             std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if !system::ensure_single_instance() {
+        if let Some(hwnd) = win::app_window() {
+            win::bring_to_front(hwnd);
         }
         return Ok(());
     }

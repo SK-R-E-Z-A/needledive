@@ -218,5 +218,155 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "focus_window",
+    "description": "Switch to an already open application window by name.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "application": { "type": "string", "description": "Open application name from the request" }
+      },
+      "required": ["application"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "undo_action",
+    "description": "Undo the last app action, such as reopening the app that was just closed.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "reopen_application",
+    "description": "Reopen an application that was recently closed.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "application": { "type": "string", "description": "Application name from the request" }
+      },
+      "required": ["application"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "volume_control",
+    "description": "Change the system volume: up, down, or mute.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "enum": ["up", "down", "mute"] }
+      },
+      "required": ["action"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "media_control",
+    "description": "Control media playback: play_pause, next, previous, or stop.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "enum": ["play_pause", "next", "previous", "stop"] }
+      },
+      "required": ["action"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "lock_pc",
+    "description": "Lock the Windows workstation.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "copy_clipboard",
+    "description": "Copy the current selection to the clipboard (Ctrl+C).",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "paste_clipboard",
+    "description": "Paste the clipboard into the focused window (Ctrl+V).",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "remind_me",
+    "description": "Set a reminder or timer after a delay, e.g. 'remind me in 10 minutes to stretch'.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "minutes": { "type": "integer", "description": "Delay in minutes" },
+        "text": { "type": "string", "description": "What to remind about" }
+      },
+      "required": ["minutes"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "run_routine",
+    "description": "Run a saved multi-step routine by name.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Saved routine name" }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "play_music",
+    "description": "Play a specific song or artist on the user's music service in the browser.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string", "description": "Song title or artist from the request" }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "fill_form",
+    "description": "Fill matching form fields in the active window from the user's saved personal profile.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "overwrite": { "type": "boolean", "description": "Replace text already in matching fields" }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "update_profile",
+    "description": "Save, update or forget one personal profile detail, e.g. email, phone, name or address.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "field": { "type": "string", "description": "Profile field such as email or phone" },
+        "value": { "type": "string", "description": "New value; omit to forget the field" }
+      },
+      "required": ["field"],
+      "additionalProperties": false
+    }
   }
 ]

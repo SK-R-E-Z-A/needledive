@@ -1,3 +1,4 @@
+use crate::profile::{FormField, Profile};
 use serde::Deserialize;
 use std::os::windows::process::CommandExt;
 use std::{
@@ -638,7 +639,15 @@ pub fn resize_window(target: Option<&str>, action: &str) -> Result<String, Strin
     if unsafe { IsWindow(hwnd) } == 0 {
         return Err("That window is no longer open.".into());
     }
-    match action.trim().to_lowercase().as_str() {
+    let normalized_action = action.trim().to_lowercase();
+    if matches!(
+        normalized_action.as_str(),
+        "left" | "right" | "next-monitor" | "prev-monitor"
+    ) || normalized_action.starts_with("monitor:")
+    {
+        return crate::win::snap_window(hwnd, &normalized_action);
+    }
+    match normalized_action.as_str() {
         "maximize" => {
             unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
             Ok(format!("Maximized {label}"))
@@ -684,6 +693,15 @@ pub fn resize_window(target: Option<&str>, action: &str) -> Result<String, Strin
 }
 
 fn run_uia(mode: &str, target: &str, text: &str) -> Result<serde_json::Value, String> {
+    run_uia_payload(mode, target, text, None)
+}
+
+fn run_uia_payload(
+    mode: &str,
+    target: &str,
+    text: &str,
+    payload: Option<&str>,
+) -> Result<serde_json::Value, String> {
     let mut script = tempfile::Builder::new()
         .suffix(".ps1")
         .tempfile()
@@ -691,7 +709,8 @@ fn run_uia(mode: &str, target: &str, text: &str) -> Result<serde_json::Value, St
     std::io::Write::write_all(&mut script, include_str!("uia.ps1").as_bytes())
         .map_err(|e| e.to_string())?;
     let pid = std::process::id().to_string();
-    let out = Command::new("powershell.exe")
+    let mut command = Command::new("powershell.exe");
+    command
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -709,7 +728,11 @@ fn run_uia(mode: &str, target: &str, text: &str) -> Result<serde_json::Value, St
             text,
             "-SkipPid",
             &pid,
-        ])
+        ]);
+    if let Some(payload) = payload {
+        command.args(["-PayloadJson", payload]);
+    }
+    let out = command
         .creation_flags(0x08000000)
         .output()
         .map_err(|e| e.to_string())?;
@@ -828,9 +851,243 @@ pub fn search_project(root: &Path, query: &str) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
+
+/// Brings an already open application window to the foreground.
+pub fn focus_window(name: &str) -> Result<String, String> {
+    let windows = running_windows()?;
+    let win = match_window(name, &windows)?;
+    let hwnd = win.hwnd as *mut std::ffi::c_void;
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return Err("That window is no longer open.".into());
+    }
+    crate::win::bring_to_front(hwnd);
+    let label = if win.main_window_title.trim().is_empty() {
+        win.process_name.clone()
+    } else {
+        win.main_window_title.clone()
+    };
+    Ok(format!("Switched to {label}"))
+}
+
+pub fn volume(action: &str) -> Result<String, String> {
+    crate::system::volume_key(action)
+}
+
+pub fn media(action: &str) -> Result<String, String> {
+    crate::system::media_key(action)
+}
+
+pub fn lock_pc() -> Result<String, String> {
+    crate::system::lock_workstation()
+}
+
+pub fn copy_selection() -> Result<String, String> {
+    crate::system::copy_selection()
+}
+
+pub fn paste_clipboard() -> Result<String, String> {
+    crate::system::paste_clipboard()
+}
+
+pub fn type_unicode(text: &str) -> Result<String, String> {
+    crate::system::type_unicode(text)
+}
+
+/// Music service used when the user asks to play a specific song or artist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MusicService {
+    YouTube,
+    YouTubeMusic,
+    Spotify,
+    AppleMusic,
+}
+impl MusicService {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_lowercase().as_str() {
+            "youtube_music" | "youtube music" => Self::YouTubeMusic,
+            "spotify" => Self::Spotify,
+            "apple_music" | "apple music" => Self::AppleMusic,
+            _ => Self::YouTube,
+        }
+    }
+}
+
+/// Percent-encodes a query for a URL, keeping ASCII letters, digits, `-_.~`.
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Asks YouTube for the top video result for a query and returns its 11-character id.
+fn youtube_first_video(query: &str) -> Option<String> {
+    let script = r#"$ProgressPreference = 'SilentlyContinue'
+try {
+  $q = [uri]::EscapeDataString($env:ND_QUERY)
+  $r = Invoke-WebRequest -UseBasicParsing -Uri "https://www.youtube.com/results?search_query=$q" -TimeoutSec 8 -Headers @{ 'Accept-Language' = 'en-US,en;q=0.9' } -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
+  $m = [regex]::Match($r.Content, '"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"')
+  if ($m.Success) { $m.Groups[1].Value }
+} catch { }
+"#;
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .env("ND_QUERY", query)
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (id.len() == 11
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+    .then_some(id)
+}
+
+/// Plays a song or artist on the chosen music service in the default browser.
+/// YouTube tries to open the top video result directly and falls back to search.
+pub fn play_music(query: &str, service: MusicService) -> Result<String, String> {
+    let query = query.trim().trim_end_matches(['.', ',', '?', '!']).trim();
+    if query.is_empty() {
+        return Err("Say the song or artist to play.".into());
+    }
+    let encoded = percent_encode(query);
+    let (url, label) = match service {
+        MusicService::YouTube => match youtube_first_video(query) {
+            Some(id) => (format!("https://www.youtube.com/watch?v={id}"), "YouTube"),
+            None => (
+                format!("https://www.youtube.com/results?search_query={encoded}"),
+                "YouTube",
+            ),
+        },
+        MusicService::YouTubeMusic => (
+            format!("https://music.youtube.com/search?q={encoded}"),
+            "YouTube Music",
+        ),
+        MusicService::Spotify => (
+            format!("https://open.spotify.com/search/{encoded}"),
+            "Spotify",
+        ),
+        MusicService::AppleMusic => (
+            format!("https://music.apple.com/us/search?term={encoded}"),
+            "Apple Music",
+        ),
+    };
+    open(std::ffi::OsStr::new(&url))?;
+    Ok(format!("Playing “{query}” on {label}"))
+}
+
+/// Fills the active window's matching form fields from the personal profile.
+/// Existing text is kept unless `overwrite` is true.
+pub fn fill_form(profile: &Profile, overwrite: bool) -> Result<String, String> {
+    if profile.is_empty() {
+        return Err(
+            "The personal profile is empty. Say “remember my email is …” or add details in the Memory tab first."
+                .into(),
+        );
+    }
+    let listing = run_uia("form_fields", "", "")?;
+    if listing.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(listing
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Could not read the form fields.")
+            .to_owned());
+    }
+    let window = listing
+        .get("window")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Active window")
+        .to_owned();
+    let fields: Vec<FormField> = listing
+        .get("fields")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if fields.is_empty() {
+        return Err(format!("No fillable text fields found in {window}."));
+    }
+    let plan = profile.plan_fill(&fields, overwrite);
+    if plan.assignments.is_empty() {
+        if !plan.skipped.is_empty() {
+            return Err(format!(
+                "Matching fields already contain text in {window}. Say “fill the form overwrite” to replace it."
+            ));
+        }
+        return Err(format!(
+            "No form fields in {window} matched the personal profile."
+        ));
+    }
+    let payload: Vec<serde_json::Value> = plan
+        .assignments
+        .iter()
+        .map(|(index, value, _)| serde_json::json!({ "index": index, "value": value }))
+        .collect();
+    let payload = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let result = run_uia_payload("fill", "", "", Some(&payload))?;
+    if result.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(result
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Could not fill the form.")
+            .to_owned());
+    }
+    let labels: Vec<String> = plan
+        .assignments
+        .iter()
+        .map(|(_, _, label)| label.clone())
+        .collect();
+    let mut message = format!(
+        "Filled {} field{} in {window}: {}",
+        plan.assignments.len(),
+        if plan.assignments.len() == 1 { "" } else { "s" },
+        labels.join(", ")
+    );
+    if !plan.skipped.is_empty() {
+        message.push_str(&format!(" · kept existing: {}", plan.skipped.join(", ")));
+    }
+    let failed: Vec<String> = result
+        .get("failed")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !failed.is_empty() {
+        message.push_str(&format!(" · could not fill: {}", failed.join(", ")));
+    }
+    Ok(message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn encodes_music_queries_and_parses_services() {
+        assert_eq!(percent_encode("Shape of You"), "Shape%20of%20You");
+        assert_eq!(percent_encode("caf\u{e9} & tea"), "caf%C3%A9%20%26%20tea");
+        assert_eq!(percent_encode("a-b_c.d~"), "a-b_c.d~");
+        assert_eq!(MusicService::parse("spotify"), MusicService::Spotify);
+        assert_eq!(MusicService::parse("youtube_music"), MusicService::YouTubeMusic);
+        assert_eq!(MusicService::parse("apple_music"), MusicService::AppleMusic);
+        assert_eq!(MusicService::parse("unknown"), MusicService::YouTube);
+    }
     #[test]
     fn corrects_only_unique_close_names() {
         let names = vec!["Notepad".to_owned(), "Calculator".to_owned()];

@@ -35,6 +35,9 @@ pub struct Memory {
     pub facts: Vec<Fact>,
     pub routines: BTreeMap<String, u64>,
     pub routine_actions: BTreeMap<String, String>,
+    /// Named multi-step routines: normalized name -> ordered command phrases.
+    #[serde(default)]
+    pub sequences: BTreeMap<String, Vec<String>>,
     pub limit_mb: usize,
 }
 impl Default for Memory {
@@ -43,6 +46,7 @@ impl Default for Memory {
             facts: vec![],
             routines: BTreeMap::new(),
             routine_actions: BTreeMap::new(),
+            sequences: BTreeMap::new(),
             limit_mb: 200,
         }
     }
@@ -232,6 +236,42 @@ impl Memory {
             None
         }
     }
+    /// Saves a named multi-step routine. Steps are the request phrases to interpret in order.
+    pub fn save_sequence(&mut self, name: &str, steps: &[String]) -> bool {
+        let key = normalized(name);
+        if key.is_empty() || key.chars().count() > 60 || key.starts_with("run ") {
+            return false;
+        }
+        let steps: Vec<String> = steps
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && s.chars().count() <= 300)
+            .take(12)
+            .collect();
+        if steps.is_empty() {
+            return false;
+        }
+        self.sequences.insert(key, steps);
+        true
+    }
+    pub fn remove_sequence(&mut self, name: &str) -> bool {
+        self.sequences.remove(&normalized(name)).is_some()
+    }
+    /// Finds a saved routine mentioned by the request ("morning setup", "run morning setup").
+    pub fn find_sequence(&self, text: &str) -> Option<(String, Vec<String>)> {
+        let key = normalized(text);
+        if let Some(steps) = self.sequences.get(&key) {
+            return Some((key, steps.clone()));
+        }
+        for prefix in ["run routine ", "start routine ", "run ", "start ", "do ", "play "] {
+            if let Some(rest) = key.strip_prefix(prefix) {
+                if let Some(steps) = self.sequences.get(rest) {
+                    return Some((rest.to_owned(), steps.clone()));
+                }
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +319,19 @@ mod tests {
 #[cfg(test)]
 mod routine_tests {
     use super::*;
+    #[test]
+    fn saves_and_finds_multi_step_sequences() {
+        let mut m = Memory::default();
+        let steps = vec!["open project".to_owned(), "open file README.md".to_owned()];
+        assert!(m.save_sequence("Morning Setup", &steps));
+        assert!(!m.save_sequence("", &steps));
+        assert!(!m.save_sequence("run morning setup", &steps));
+        assert_eq!(m.find_sequence("morning setup").unwrap().1, steps);
+        assert_eq!(m.find_sequence("run morning setup").unwrap().0, "morning setup");
+        assert!(m.remove_sequence("MORNING SETUP"));
+        assert!(m.find_sequence("morning setup").is_none());
+    }
+
     #[test]
     fn repeated_commands_are_project_scoped() {
         let mut m = Memory::default();

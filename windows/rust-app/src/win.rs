@@ -3,19 +3,20 @@
 //! mode and taskbar visibility for the compact window.
 
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, RECT},
+    Foundation::{BOOL, HWND, LPARAM, POINT, RECT},
     Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        MONITOR_DEFAULTTOPRIMARY,
+        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
     },
     UI::WindowsAndMessaging::{
-        AppendMenuW, BringWindowToTop, CreatePopupMenu, DestroyMenu, FindWindowW, GetCursorPos,
-        GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-        PostMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW,
-        TrackPopupMenuEx, GWL_EXSTYLE, MF_SEPARATOR, MF_STRING, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_NULL, WS_EX_APPWINDOW,
-        WS_EX_TOOLWINDOW,
+        AppendMenuW, BringWindowToTop, CreatePopupMenu, DestroyMenu, FindWindowW,
+        GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindow, PostMessageW, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, TrackPopupMenuEx, GWL_EXSTYLE, MF_SEPARATOR, MF_STRING,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER,
+        SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_NONOTIFY, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, WM_CLOSE, WM_NULL, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     },
 };
 
@@ -102,6 +103,26 @@ pub fn bring_to_front(hwnd: HWND) {
     }
 }
 
+/// Raw handle of the current foreground window (0 when none).
+pub fn foreground_window() -> isize {
+    unsafe { GetForegroundWindow() as isize }
+}
+
+/// True when the raw handle still refers to an existing window.
+pub fn is_window(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { IsWindow(hwnd as HWND) } != 0
+}
+
+/// True when the raw handle belongs to this process (the orb or main window).
+pub fn is_own_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut pid) };
+    pid == std::process::id()
+}
+
 /// Asks the window to close the same way the title-bar X button does.
 pub fn close_window(hwnd: HWND) {
     unsafe {
@@ -167,6 +188,119 @@ pub fn park_position() -> (i32, i32) {
             GetSystemMetrics(SM_YVIRTUALSCREEN) - 4000,
         )
     }
+}
+
+
+/// Work areas (taskbar excluded) of every monitor, ordered left to right then top to bottom.
+pub fn monitor_work_areas() -> Vec<PxRect> {
+    unsafe extern "system" fn collect(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _clip: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let list = &mut *(data as *mut Vec<PxRect>);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut info) != 0 {
+            list.push(px_rect(info.rcWork));
+        }
+        1
+    }
+    let mut list: Vec<PxRect> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(collect),
+            &mut list as *mut _ as LPARAM,
+        );
+    }
+    list.sort_by_key(|r| (r.x, r.y));
+    list
+}
+
+fn monitor_index(areas: &[PxRect], rect: PxRect) -> usize {
+    let cx = rect.x + rect.w / 2;
+    let cy = rect.y + rect.h / 2;
+    areas
+        .iter()
+        .position(|a| cx >= a.x && cx < a.x + a.w && cy >= a.y && cy < a.y + a.h)
+        .unwrap_or(0)
+}
+
+/// Snaps a window to the left/right half of its monitor or moves it to another monitor.
+/// Placement values: "left", "right", "next-monitor", "prev-monitor", "monitor:N" (1-based).
+pub fn snap_window(hwnd: HWND, placement: &str) -> Result<String, String> {
+    let rect = window_outer_rect(hwnd).ok_or("Could not read the window position.")?;
+    let mut areas = monitor_work_areas();
+    if areas.is_empty() {
+        if let Some(area) = primary_work_area() {
+            areas.push(area);
+        }
+    }
+    let Some(current) = work_area_near_window(Some(hwnd)).or_else(|| areas.first().copied())
+    else {
+        return Err("No monitor information available.".into());
+    };
+    let idx = monitor_index(&areas, rect);
+    let place = |x: i32, y: i32, w: i32, h: i32| {
+        unsafe {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    };
+    match placement {
+        "left" | "right" => {
+            let width = current.w / 2;
+            let x = if placement == "left" {
+                current.x
+            } else {
+                current.x + current.w - width
+            };
+            place(x, current.y, width, current.h);
+            Ok(format!("Snapped to the {} half of the screen", placement))
+        }
+        "next-monitor" | "prev-monitor" => {
+            if areas.len() < 2 {
+                return Err("Only one monitor is connected.".into());
+            }
+            let target = if placement == "next-monitor" {
+                (idx + 1) % areas.len()
+            } else {
+                (idx + areas.len() - 1) % areas.len()
+            };
+            move_to_area(&areas[target], &current, rect, &place);
+            Ok(format!("Moved window to monitor {} of {}", target + 1, areas.len()))
+        }
+        other => {
+            let n: usize = other
+                .strip_prefix("monitor:")
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| format!("Unsupported placement: {other}"))?;
+            if n == 0 || n > areas.len() {
+                return Err(format!("Monitor {n} is not connected ({} found).", areas.len()));
+            }
+            let target = n - 1;
+            move_to_area(&areas[target], &current, rect, &place);
+            Ok(format!("Moved window to monitor {n}"))
+        }
+    }
+}
+
+fn move_to_area(
+    target: &PxRect,
+    current: &PxRect,
+    rect: PxRect,
+    place: &impl Fn(i32, i32, i32, i32),
+) {
+    let w = rect.w.min(target.w).max(200);
+    let h = rect.h.min(target.h).max(150);
+    let dx = rect.x - current.x;
+    let dy = rect.y - current.y;
+    let x = (target.x + dx).clamp(target.x, target.x + target.w - w);
+    let y = (target.y + dy).clamp(target.y, target.y + target.h - h);
+    place(x, y, w, h);
 }
 
 /// Shows a native popup menu at the cursor and returns the chosen command id.

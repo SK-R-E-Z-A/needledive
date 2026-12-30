@@ -8,7 +8,7 @@ use std::{
 
 const TOOLS: &str = include_str!("../assets/tools.json");
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Proposal {
     Calculator,
     Notepad,
@@ -33,6 +33,19 @@ pub enum Proposal {
     Screen,
     Scroll(bool),
     Remember(String),
+    Focus(String),
+    Undo,
+    Reopen(String),
+    Volume(String),
+    Media(String),
+    Lock,
+    Copy,
+    Paste,
+    Remind { seconds: u64, text: String },
+    RunRoutine(String),
+    PlayMusic(String),
+    FillForm { overwrite: bool },
+    ProfileUpdate { field: String, value: Option<String> },
 }
 impl Proposal {
     pub fn kind(&self) -> &'static str {
@@ -51,6 +64,19 @@ impl Proposal {
             Self::Screen => "read_screen",
             Self::Scroll(_) => "scroll_screen",
             Self::Remember(_) => "remember_fact",
+            Self::Focus(_) => "focus_window",
+            Self::Undo => "undo_action",
+            Self::Reopen(_) => "reopen_application",
+            Self::Volume(_) => "volume_control",
+            Self::Media(_) => "media_control",
+            Self::Lock => "lock_pc",
+            Self::Copy => "copy_clipboard",
+            Self::Paste => "paste_clipboard",
+            Self::Remind { .. } => "remind_me",
+            Self::RunRoutine(_) => "run_routine",
+            Self::PlayMusic(_) => "play_music",
+            Self::FillForm { .. } => "fill_form",
+            Self::ProfileUpdate { .. } => "update_profile",
         }
     }
     pub fn argument(&self) -> Option<&str> {
@@ -63,7 +89,15 @@ impl Proposal {
             | Self::File(s)
             | Self::Website(s)
             | Self::Search(s)
-            | Self::Remember(s) => Some(s),
+            | Self::Remember(s)
+            | Self::Focus(s)
+            | Self::Reopen(s)
+            | Self::Volume(s)
+            | Self::Media(s)
+            | Self::RunRoutine(s)
+            | Self::PlayMusic(s) => Some(s),
+            Self::ProfileUpdate { field, .. } => Some(field),
+            Self::Remind { text, .. } => Some(text),
             Self::Resize { action, .. } => Some(action),
             Self::Click(s) => Some(s),
             Self::TypeText { text, .. } => Some(text),
@@ -102,6 +136,29 @@ impl Proposal {
             Self::Screen => "Read the primary screen in 3 seconds".into(),
             Self::Scroll(down) => format!("Scroll {}", if *down { "down" } else { "up" }),
             Self::Remember(s) => format!("Remember this fact?\n{s}"),
+            Self::Focus(s) => format!("Switch to window: {s}"),
+            Self::Undo => "Undo the last action".into(),
+            Self::Reopen(s) => format!("Reopen application: {s}"),
+            Self::Volume(action) => format!("Volume: {action}"),
+            Self::Media(action) => format!("Media: {action}"),
+            Self::Lock => "Lock Windows".into(),
+            Self::Copy => "Copy the selection (Ctrl+C)".into(),
+            Self::Paste => "Paste the clipboard (Ctrl+V)".into(),
+            Self::Remind { seconds, text } => {
+                format!("Remind in {}: {text}", format_duration(*seconds))
+            }
+            Self::RunRoutine(name) => format!("Run routine: {name}"),
+            Self::PlayMusic(query) => format!("Play music: {query}"),
+            Self::FillForm { overwrite: true } => "Fill the form (overwrite existing text)".into(),
+            Self::FillForm { overwrite: false } => "Fill the form".into(),
+            Self::ProfileUpdate {
+                field,
+                value: Some(_),
+            } => format!("Update personal profile: {field}"),
+            Self::ProfileUpdate {
+                field,
+                value: None,
+            } => format!("Forget personal profile detail: {field}"),
         }
     }
     pub fn routine_name(&self) -> Option<String> {
@@ -121,6 +178,12 @@ impl Proposal {
             Self::Scroll(true) => Some("scroll:down".into()),
             Self::Scroll(false) => Some("scroll:up".into()),
             Self::Click(s) => Some(format!("click:{s}")),
+            Self::Focus(s) => Some(format!("focus:{s}")),
+            Self::Reopen(s) => Some(format!("reopen:{s}")),
+            Self::Volume(a) => Some(format!("volume:{a}")),
+            Self::Media(a) => Some(format!("media:{a}")),
+            Self::Copy => Some("copy".into()),
+            Self::Paste => Some("paste".into()),
             _ => None,
         }
     }
@@ -132,6 +195,8 @@ impl Proposal {
             "settings" => Some(Self::Settings),
             "scroll:down" => Some(Self::Scroll(true)),
             "scroll:up" => Some(Self::Scroll(false)),
+            "copy" => Some(Self::Copy),
+            "paste" => Some(Self::Paste),
             _ => {
                 if let Some(s) = name.strip_prefix("app:") {
                     Some(Self::Application(s.to_owned()))
@@ -149,6 +214,14 @@ impl Proposal {
                     Some(Self::SettingsPage(s.to_owned()))
                 } else if let Some(s) = name.strip_prefix("click:") {
                     Some(Self::Click(s.to_owned()))
+                } else if let Some(s) = name.strip_prefix("focus:") {
+                    Some(Self::Focus(s.to_owned()))
+                } else if let Some(s) = name.strip_prefix("reopen:") {
+                    Some(Self::Reopen(s.to_owned()))
+                } else if let Some(s) = name.strip_prefix("volume:") {
+                    Some(Self::Volume(s.to_owned()))
+                } else if let Some(s) = name.strip_prefix("media:") {
+                    Some(Self::Media(s.to_owned()))
                 } else {
                     None
                 }
@@ -325,8 +398,117 @@ fn route(request: &str) -> Option<&'static str> {
     {
         return None;
     }
+    if (starts("fill") || starts("autofill") || starts("auto fill") || starts("auto-fill") || starts("complete"))
+        && (has("form") || has("details") || has("fields"))
+    {
+        return Some("fill_form");
+    }
+    if parse_profile_update(&cleaned).is_some() {
+        return Some("update_profile");
+    }
     if starts("remember") || starts("note that") || starts("keep in mind") {
         return Some("remember_fact");
+    }
+    if starts("undo") {
+        return Some("undo_action");
+    }
+    if starts("reopen") || starts("re-open") || starts("open again") {
+        return Some("reopen_application");
+    }
+    if starts("remind")
+        || starts("set a reminder")
+        || starts("set reminder")
+        || starts("set a timer")
+        || starts("set timer")
+        || starts("start a timer")
+        || starts("timer")
+        || starts("set an alarm")
+        || starts("alarm")
+    {
+        return Some("remind_me");
+    }
+    if starts("run routine") || starts("start routine") || starts("play routine") {
+        return Some("run_routine");
+    }
+    if starts("lock")
+        && (n == "lock"
+            || has("computer")
+            || has("pc")
+            || has("screen")
+            || has("windows")
+            || has("workstation")
+            || has("it"))
+    {
+        return Some("lock_pc");
+    }
+    if n == "mute"
+        || n == "unmute"
+        || starts("mute")
+        || starts("unmute")
+        || starts("volume")
+        || starts("turn up the volume")
+        || starts("turn down the volume")
+        || starts("turn the volume")
+        || starts("increase the volume")
+        || starts("decrease the volume")
+        || starts("raise the volume")
+        || starts("lower the volume")
+        || starts("louder")
+        || starts("quieter")
+    {
+        return Some("volume_control");
+    }
+    if starts("play") && play_query(&cleaned).is_some() {
+        return Some("play_music");
+    }
+    if starts("play")
+        || starts("pause")
+        || starts("resume")
+        || starts("skip")
+        || starts("next track")
+        || starts("next song")
+        || starts("previous track")
+        || starts("previous song")
+        || starts("go back a track")
+        || starts("stop music")
+        || starts("stop playback")
+        || starts("stop the music")
+    {
+        return Some("media_control");
+    }
+    if n == "copy"
+        || starts("copy that")
+        || starts("copy the selection")
+        || starts("copy selection")
+    {
+        return Some("copy_clipboard");
+    }
+    if n == "paste"
+        || starts("paste that")
+        || starts("paste it")
+        || starts("paste the clipboard")
+        || starts("paste clipboard")
+    {
+        return Some("paste_clipboard");
+    }
+    if starts("switch to")
+        || starts("focus")
+        || starts("activate")
+        || (starts("bring") && (has("to front") || has("to the front")))
+    {
+        return Some("focus_window");
+    }
+    if starts("snap")
+        || ((starts("put") || starts("move") || starts("send"))
+            && (has("window")
+                || has("left")
+                || has("right")
+                || has("monitor")
+                || has("half")
+                || has("side")
+                || has("screen")))
+    {
+        return Some("resize_window");
     }
     if (starts("scroll up") || starts("scroll down")) && !mentioned(request, "and") {
         return Some("scroll_screen");
@@ -408,6 +590,478 @@ fn route(request: &str) -> Option<&'static str> {
     }
     Some("open_application")
 }
+fn number_word(word: &str) -> Option<u32> {
+    word.parse::<u32>().ok().or(match word {
+        "zero" => Some(0),
+        "one" => Some(1),
+        "two" | "second" => Some(2),
+        "three" | "third" => Some(3),
+        "four" | "fourth" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "seven" => Some(7),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        "ten" => Some(10),
+        "fifteen" => Some(15),
+        "twenty" => Some(20),
+        "thirty" => Some(30),
+        "forty" => Some(40),
+        "fortyfive" | "forty-five" => Some(45),
+        "sixty" => Some(60),
+        "ninety" => Some(90),
+        _ => None,
+    })
+}
+fn unit_seconds(unit: &str) -> Option<u64> {
+    match unit {
+        "s" | "sec" | "secs" | "second" | "seconds" => Some(1),
+        "m" | "min" | "mins" | "minute" | "minutes" => Some(60),
+        "h" | "hr" | "hrs" | "hour" | "hours" => Some(3600),
+        "d" | "day" | "days" => Some(86400),
+        _ => None,
+    }
+}
+fn compact_duration(token: &str) -> Option<(u32, u64)> {
+    let digits = token
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    if digits == 0 || digits == token.len() {
+        return None;
+    }
+    let n: u32 = token[..digits].parse().ok()?;
+    let secs = unit_seconds(&token[digits..])?;
+    Some((n, secs))
+}
+fn word_spans(s: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in s.char_indices() {
+        if c.is_whitespace() {
+            if let Some(st) = start.take() {
+                out.push((st, i, &s[st..i]));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(st) = start {
+        out.push((st, s.len(), &s[st..]));
+    }
+    out
+}
+/// Parses reminders such as "remind me in 10 minutes to stretch", "set a timer for 5m"
+/// or "remind me to call mom in 1 hour". Returns (seconds, text).
+fn parse_reminder(request: &str) -> Option<(u64, String)> {
+    let cleaned = clean_command(request);
+    let spans = word_spans(&cleaned);
+    let toks: Vec<String> = spans
+        .iter()
+        .map(|(_, _, w)| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .collect();
+    let mut total: u64 = 0;
+    let mut consumed = vec![false; toks.len()];
+    let mut found = false;
+    let mut i = 0;
+    while i < toks.len() {
+        let tok = toks[i].as_str();
+        if found && matches!(tok, "to" | "about" | "that" | "saying") {
+            // Everything after this marker is reminder text, not a duration.
+            break;
+        }
+        if let Some((n, secs)) = compact_duration(tok) {
+            total = total.saturating_add((n as u64).saturating_mul(secs));
+            consumed[i] = true;
+            found = true;
+            i += 1;
+            continue;
+        }
+        if tok == "half" {
+            let next = if matches!(toks.get(i + 1).map(String::as_str), Some("a" | "an")) {
+                i + 2
+            } else {
+                i + 1
+            };
+            if let Some(secs) = toks.get(next).and_then(|t| unit_seconds(t)) {
+                total = total.saturating_add(secs / 2);
+                for slot in consumed.iter_mut().take(next + 1).skip(i) {
+                    *slot = true;
+                }
+                found = true;
+                i = next + 1;
+                continue;
+            }
+        }
+        if matches!(tok, "a" | "an") {
+            if let Some(secs) = toks.get(i + 1).and_then(|t| unit_seconds(t)) {
+                total = total.saturating_add(secs);
+                consumed[i] = true;
+                consumed[i + 1] = true;
+                found = true;
+                i += 2;
+                continue;
+            }
+        }
+        if let Some(n) = number_word(tok) {
+            if let Some(secs) = toks.get(i + 1).and_then(|t| unit_seconds(t)) {
+                total = total.saturating_add((n as u64).saturating_mul(secs));
+                consumed[i] = true;
+                consumed[i + 1] = true;
+                found = true;
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if !found || total == 0 || total > 7 * 24 * 3600 {
+        return None;
+    }
+    let first = consumed.iter().position(|c| *c)?;
+    let last = consumed.iter().rposition(|c| *c).unwrap_or(first);
+    let preps = ["in", "for", "at", "after", "by", "within"];
+    let mut text = String::new();
+    // "… in 10 minutes to stretch" / "… about X"
+    if let Some(k) = (last + 1..toks.len()).find(|&k| {
+        matches!(toks[k].as_str(), "to" | "about" | "that" | "saying")
+    }) {
+        let start_word = (k + 1..toks.len()).find(|&j| !matches!(toks[j].as_str(), "say" | "to"));
+        if let Some(start_word) = start_word {
+            text = cleaned[spans[start_word].0..].trim().to_owned();
+        }
+    }
+    if text.is_empty() {
+        // "remind me to stretch in 10 minutes"
+        if let Some(k) = (0..first).rev().find(|&k| matches!(toks[k].as_str(), "to" | "about")) {
+            let start_word = k + 1;
+            let mut end_word = first;
+            while end_word > start_word && preps.contains(&toks[end_word - 1].as_str()) {
+                end_word -= 1;
+            }
+            if end_word > start_word {
+                text = cleaned[spans[start_word].0..spans[end_word - 1].1]
+                    .trim()
+                    .to_owned();
+            }
+        }
+    }
+    let text: String = text
+        .trim_end_matches(['.', ',', '?', '!'])
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    let text = if text.is_empty() {
+        "Reminder".to_owned()
+    } else {
+        text
+    };
+    Some((total, text))
+}
+pub(crate) fn format_duration(total: u64) -> String {
+    let mut parts = Vec::new();
+    let mut rest = total;
+    for (unit, name) in [
+        (86400u64, "day"),
+        (3600, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ] {
+        let n = rest / unit;
+        if n > 0 {
+            parts.push(format!("{n} {name}{}", if n == 1 { "" } else { "s" }));
+            rest %= unit;
+        }
+    }
+    if parts.is_empty() {
+        "0 seconds".into()
+    } else {
+        parts.join(" ")
+    }
+}
+/// Parses placement phrases such as "to the left", "to the right half",
+/// "to the next monitor" or "to monitor 2" at the end of a request.
+/// Returns the target words (before the phrase) and the placement value.
+fn parse_placement(rest: &str) -> Option<(Option<String>, String)> {
+    let t = rest.trim().trim_end_matches(['.', ',', '?', '!']).trim();
+    let words: Vec<&str> = t.split_whitespace().collect();
+    if words.is_empty() {
+        return None;
+    }
+    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let mut start = None;
+    let mut placement: Option<String> = None;
+    'outer: for i in 0..lower.len() {
+        match lower[i].as_str() {
+            "left" | "right" => {
+                start = Some(i);
+                placement = Some(lower[i].clone());
+            }
+            "monitor" | "display" => {
+                if i > 0 {
+                    match lower[i - 1].as_str() {
+                        "next" | "other" => {
+                            start = Some(i - 1);
+                            placement = Some("next-monitor".into());
+                        }
+                        "previous" | "prev" | "last" => {
+                            start = Some(i - 1);
+                            placement = Some("prev-monitor".into());
+                        }
+                        "second" => {
+                            start = Some(i - 1);
+                            placement = Some("monitor:2".into());
+                        }
+                        "first" => {
+                            start = Some(i - 1);
+                            placement = Some("monitor:1".into());
+                        }
+                        _ => {}
+                    }
+                }
+                if placement.is_none() {
+                    if let Some(n) = lower.get(i + 1).and_then(|w| number_word(w)) {
+                        if n >= 1 {
+                            start = Some(i);
+                            placement = Some(format!("monitor:{n}"));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if placement.is_some() {
+            break 'outer;
+        }
+    }
+    let start = start?;
+    let placement = placement?;
+    let mut target_words = &words[..start];
+    while let Some(last) = target_words.last() {
+        let l = last.to_lowercase();
+        if matches!(
+            l.as_str(),
+            "to" | "on" | "onto" | "into" | "in" | "at" | "the" | "a"
+        ) {
+            target_words = &target_words[..target_words.len() - 1];
+        } else {
+            break;
+        }
+    }
+    let mut target = target_words.join(" ");
+    loop {
+        let t = target.trim();
+        if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("the ")) {
+            target = t[4..].trim().to_owned();
+        } else {
+            break;
+        }
+    }
+    let target = match normalized(&target).as_str() {
+        "" | "window" | "this window" | "active window" | "current window" | "it"
+        | "application" | "app" => None,
+        _ => Some(target),
+    };
+    Some((target, placement))
+}
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|p| p.eq_ignore_ascii_case(prefix))
+        .map(|_| s[prefix.len()..].trim_start())
+}
+
+fn is_known_profile_field(canonical: &str) -> bool {
+    crate::profile::FIELDS
+        .iter()
+        .any(|(name, _)| *name == canonical)
+}
+
+/// Extracts the song or artist from "play …". Returns None for generic requests
+/// such as "play music", "play some music" or "play" (those stay media play/pause).
+fn play_query(request: &str) -> Option<String> {
+    let cleaned = clean_command(request);
+    let text = cleaned.trim().trim_end_matches(['.', ',', '?', '!']).trim();
+    if !text
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("play "))
+    {
+        return None;
+    }
+    let mut rest = text[5..].trim();
+    loop {
+        let lower = rest.to_lowercase();
+        let mut changed = false;
+        for suffix in [
+            " please",
+            " for me",
+            " right now",
+            " now",
+            " on youtube music",
+            " on youtube",
+            " on spotify",
+            " on apple music",
+        ] {
+            if lower.ends_with(suffix) {
+                rest = rest[..rest.len() - suffix.len()].trim();
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    rest = rest.trim_end_matches(['.', ',', '?', '!']).trim();
+    let lower = rest.to_lowercase();
+    let generic = [
+        "",
+        "music",
+        "some music",
+        "my music",
+        "the music",
+        "songs",
+        "some songs",
+        "my songs",
+        "the songs",
+        "tunes",
+        "some tunes",
+        "the song",
+        "the track",
+        "a song",
+        "it",
+        "that",
+        "something",
+        "anything",
+    ];
+    if generic.contains(&lower.as_str()) {
+        return None;
+    }
+    loop {
+        let lower = rest.to_lowercase();
+        let mut stripped = false;
+        for prefix in [
+            "me ",
+            "some ",
+            "the song ",
+            "song ",
+            "the track ",
+            "track ",
+            "the music ",
+            "the ",
+        ] {
+            if lower.starts_with(prefix) {
+                rest = rest[prefix.len()..].trim_start();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    let lower = rest.to_lowercase();
+    for prefix in [
+        "songs by ",
+        "song by ",
+        "music by ",
+        "tracks by ",
+        "track by ",
+        "artist ",
+        "album ",
+        "playlist ",
+    ] {
+        if lower.starts_with(prefix) {
+            rest = rest[prefix.len()..].trim();
+            break;
+        }
+    }
+    let rest = rest.trim_end_matches(['.', ',', '?', '!']).trim();
+    let lower = rest.to_lowercase();
+    if rest.is_empty()
+        || matches!(
+            lower.as_str(),
+            "music" | "some music" | "my music" | "songs" | "some songs" | "the music"
+        )
+        || rest.chars().count() > 200
+        || rest.contains(['\n', '\r'])
+    {
+        return None;
+    }
+    Some(rest.to_owned())
+}
+
+/// Parses personal profile changes such as "remember my email is a@b.com",
+/// "set my phone to 555", "my email is …" or "forget my email". Returns the
+/// canonical field and the new value (None forgets the field).
+fn parse_profile_update(request: &str) -> Option<(String, Option<String>)> {
+    let cleaned = clean_command(request);
+    let text = cleaned.trim().trim_end_matches(['.', '?', '!']).trim();
+    for verb in ["forget ", "remove ", "delete ", "clear "] {
+        if let Some(mut rest) = strip_prefix_ci(text, verb) {
+            rest = strip_prefix_ci(rest, "the ").unwrap_or(rest);
+            let had_my = strip_prefix_ci(rest, "my ").is_some();
+            rest = strip_prefix_ci(rest, "my ").unwrap_or(rest);
+            // "delete the project" is not a profile change; only forget/mine forms are.
+            if verb != "forget " && !had_my {
+                continue;
+            }
+            let lower = rest.to_lowercase();
+            if let Some(idx) = lower.find(" from ") {
+                rest = rest[..idx].trim();
+            }
+            let field = crate::profile::canonical_field(rest)?;
+            return Some((field, None));
+        }
+    }
+    let mut body: Option<&str> = None;
+    for verb in [
+        "remember ", "save ", "update ", "set ", "store ", "change ", "add ", "put ",
+    ] {
+        if let Some(rest) = strip_prefix_ci(text, verb) {
+            if strip_prefix_ci(rest, "my ").is_some()
+                || strip_prefix_ci(rest, "that my ").is_some()
+            {
+                body = Some(rest);
+                break;
+            }
+        }
+    }
+    let standalone = strip_prefix_ci(text, "my ").is_some() && body.is_none();
+    let body = match body {
+        Some(b) => strip_prefix_ci(b, "that ").unwrap_or(b),
+        None if standalone => text,
+        None => return None,
+    };
+    let body = strip_prefix_ci(body, "my ").unwrap_or(body);
+    let lower = body.to_lowercase();
+    let mut best: Option<(usize, usize)> = None;
+    for (token, right_len) in [(" is ", 4usize), (" as ", 4), (" to ", 4), (": ", 2), (" = ", 3)] {
+        if let Some(idx) = lower.find(token) {
+            if best.is_none_or(|(b, _)| idx < b) {
+                best = Some((idx, right_len));
+            }
+        }
+    }
+    let (idx, right_len) = best?;
+    let field = crate::profile::canonical_field(body[..idx].trim())?;
+    if standalone && !is_known_profile_field(&field) {
+        return None;
+    }
+    let value = body[idx + right_len..].trim();
+    let value = value
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | ' '))
+        .trim();
+    let value = value.trim_end_matches([',', ';']).trim();
+    if value.is_empty() {
+        return None;
+    }
+    Some((field, Some(value.to_owned())))
+}
+
 // Preserve explicit user wording when the small model omits or truncates a call.
 fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
     let cleaned = clean_command(request);
@@ -463,6 +1117,13 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
                     _ => Some(t.to_owned()),
                 }
             };
+            for verb in ["snap ", "move ", "put ", "send "] {
+                if let Some(rest) = after(verb) {
+                    if let Some((target, placement)) = parse_placement(rest) {
+                        return Some(Proposal::Resize { target, action: placement });
+                    }
+                }
+            }
             for (verb, action) in [
                 ("maximize ", "maximize"),
                 ("minimize ", "minimize"),
@@ -655,6 +1316,122 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
                 _ => Some(Proposal::Application(name.to_owned())),
             }
         }
+        "focus_window" => {
+            let raw = [
+                "switch over to ",
+                "switch to ",
+                "focus on ",
+                "focus ",
+                "activate ",
+                "bring ",
+            ]
+            .iter()
+            .find_map(|p| after(p))?;
+            let mut name = raw.trim_end_matches(['.', ',', '?', '!']).trim();
+            for suffix in [" to the front", " to front", " up"] {
+                let cut = name.len().saturating_sub(suffix.len());
+                if name.len() > suffix.len()
+                    && name.is_char_boundary(cut)
+                    && name[cut..].eq_ignore_ascii_case(suffix)
+                {
+                    name = name[..cut].trim();
+                }
+            }
+            let mut name = if name.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("the ")) {
+                name[4..].trim()
+            } else {
+                name
+            };
+            name = name.trim_end_matches(['.', ',', '?', '!']).trim();
+            if name.is_empty()
+                || name.contains([',', ';', '\n'])
+                || mentioned(name, "and")
+                || mentioned(name, "or")
+                || matches!(normalized(name).as_str(), "it" | "that" | "window")
+            {
+                return None;
+            }
+            Some(Proposal::Focus(name.to_owned()))
+        }
+        "undo_action" => Some(Proposal::Undo),
+        "reopen_application" => {
+            let name = ["reopen ", "re-open ", "open again "]
+                .iter()
+                .find_map(|p| after(p));
+            let Some(name) = name else {
+                return Some(Proposal::Undo);
+            };
+            let name = if name.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("the ")) {
+                name[4..].trim()
+            } else {
+                name
+            };
+            let name = name.trim_end_matches(['.', ',', '?', '!']).trim();
+            match normalized(name).as_str() {
+                "" | "it" | "that" | "last app" => Some(Proposal::Undo),
+                _ if name.contains([',', ';', '\n']) || mentioned(name, "and") => None,
+                _ => Some(Proposal::Reopen(name.to_owned())),
+            }
+        }
+        "volume_control" => {
+            let n = normalized(text);
+            let action = if n.contains("mute") {
+                "mute"
+            } else if ["up", "increase", "raise", "louder", "higher", "boost"]
+                .iter()
+                .any(|w| mentioned(&n, w))
+            {
+                "up"
+            } else if ["down", "decrease", "lower", "quieter", "softer", "reduce"]
+                .iter()
+                .any(|w| mentioned(&n, w))
+            {
+                "down"
+            } else {
+                return None;
+            };
+            Some(Proposal::Volume(action.into()))
+        }
+        "media_control" => {
+            let n = normalized(text);
+            let action = if n.contains("stop") {
+                "stop"
+            } else if n.contains("next") || n.contains("skip") {
+                "next"
+            } else if n.contains("previous") || n.contains("prev") || n.contains("go back") {
+                "previous"
+            } else if n.contains("pause") || n.contains("play") || n.contains("resume") {
+                "play_pause"
+            } else {
+                return None;
+            };
+            Some(Proposal::Media(action.into()))
+        }
+        "lock_pc" => Some(Proposal::Lock),
+        "copy_clipboard" => Some(Proposal::Copy),
+        "paste_clipboard" => Some(Proposal::Paste),
+        "remind_me" => {
+            let (seconds, text) = parse_reminder(request)?;
+            Some(Proposal::Remind { seconds, text })
+        }
+        "run_routine" => {
+            let name = ["run routine ", "start routine ", "play routine "]
+                .iter()
+                .find_map(|p| after(p))?;
+            let name = name.trim_end_matches(['.', ',', '?', '!']).trim();
+            (!name.is_empty() && !name.contains([',', ';', '\n']) && name.chars().count() <= 60)
+                .then(|| Proposal::RunRoutine(name.to_owned()))
+        }
+        "play_music" => play_query(request).map(Proposal::PlayMusic),
+        "fill_form" => {
+            let overwrite = normalized(text)
+                .split_whitespace()
+                .any(|w| matches!(w, "overwrite" | "replace" | "refill"));
+            Some(Proposal::FillForm { overwrite })
+        }
+        "update_profile" => parse_profile_update(request).map(|(field, value)| {
+            Proposal::ProfileUpdate { field, value }
+        }),
         "remember_fact" => {
             let fact = ["remember ", "note that ", "keep in mind "]
                 .iter()
@@ -723,6 +1500,36 @@ fn parse_proposal(result: &Value, request: &str) -> Option<Proposal> {
             } else {
                 None
             }
+        }
+        "play_music" => Some(Proposal::PlayMusic(arg("query")?)),
+        "fill_form" if args.keys().all(|k| k == "overwrite") => {
+            let overwrite = args
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            (mentioned(request, "form")
+                || mentioned(request, "details")
+                || mentioned(request, "fields"))
+                .then_some(Proposal::FillForm { overwrite })
+        }
+        "update_profile" => {
+            let field = args.get("field")?.as_str()?.trim();
+            let canonical = crate::profile::canonical_field(field)?;
+            if !mentioned(request, field) {
+                return None;
+            }
+            let value = match args.get("value") {
+                Some(Value::String(v)) => {
+                    let v = v.trim();
+                    if v.is_empty() || v.chars().count() > 300 || !mentioned(request, v) {
+                        return None;
+                    }
+                    Some(v.to_owned())
+                }
+                Some(Value::Null) | None => None,
+                _ => return None,
+            };
+            Some(Proposal::ProfileUpdate { field: canonical, value })
         }
         _ => None,
     }
@@ -834,6 +1641,19 @@ impl Cactus {
                 | "resize_window"
                 | "click_element"
                 | "type_text"
+                | "focus_window"
+                | "undo_action"
+                | "reopen_application"
+                | "volume_control"
+                | "media_control"
+                | "lock_pc"
+                | "copy_clipboard"
+                | "paste_clipboard"
+                | "remind_me"
+                | "run_routine"
+                | "play_music"
+                | "fill_form"
+                | "update_profile"
         ) {
             return Ok(literal_proposal(kind, text));
         }
@@ -1030,6 +1850,197 @@ mod tests {
             matches!(literal_proposal("open_application", "Launch Spotify"), Some(Proposal::Application(s)) if s == "Spotify")
         );
         assert!(literal_proposal("open_application", "Open something").is_none());
+    }
+
+    #[test]
+    fn routes_and_parses_system_and_desktop_commands() {
+        assert_eq!(route("Switch to VS Code"), Some("focus_window"));
+        assert_eq!(route("Bring Chrome to the front"), Some("focus_window"));
+        assert!(matches!(
+            literal_proposal("focus_window", "Switch to VS Code"),
+            Some(Proposal::Focus(s)) if s == "VS Code"
+        ));
+        assert!(matches!(
+            literal_proposal("focus_window", "Bring Chrome to the front"),
+            Some(Proposal::Focus(s)) if s == "Chrome"
+        ));
+        assert_eq!(route("Undo"), Some("undo_action"));
+        assert_eq!(route("Reopen Notepad"), Some("reopen_application"));
+        assert!(matches!(
+            literal_proposal("reopen_application", "Reopen the Notepad"),
+            Some(Proposal::Reopen(s)) if s == "Notepad"
+        ));
+        assert!(matches!(
+            literal_proposal("reopen_application", "Reopen"),
+            Some(Proposal::Undo)
+        ));
+        assert_eq!(route("Volume up"), Some("volume_control"));
+        assert_eq!(route("Mute"), Some("volume_control"));
+        assert!(matches!(
+            literal_proposal("volume_control", "Turn down the volume"),
+            Some(Proposal::Volume(a)) if a == "down"
+        ));
+        assert!(matches!(
+            literal_proposal("volume_control", "Unmute"),
+            Some(Proposal::Volume(a)) if a == "mute"
+        ));
+        assert_eq!(route("Pause"), Some("media_control"));
+        assert_eq!(route("Next track"), Some("media_control"));
+        assert!(matches!(
+            literal_proposal("media_control", "Pause"),
+            Some(Proposal::Media(a)) if a == "play_pause"
+        ));
+        assert!(matches!(
+            literal_proposal("media_control", "Stop playback"),
+            Some(Proposal::Media(a)) if a == "stop"
+        ));
+        assert_eq!(route("Lock the computer"), Some("lock_pc"));
+        assert_eq!(route("Lock"), Some("lock_pc"));
+        assert_eq!(route("Copy that"), Some("copy_clipboard"));
+        assert_eq!(route("Paste"), Some("paste_clipboard"));
+        assert_eq!(route("Run routine morning setup"), Some("run_routine"));
+        assert!(matches!(
+            literal_proposal("run_routine", "Run routine Morning Setup"),
+            Some(Proposal::RunRoutine(s)) if s == "Morning Setup"
+        ));
+        // Window placement
+        assert_eq!(route("Snap Chrome to the left"), Some("resize_window"));
+        assert_eq!(
+            route("Move Notepad to the next monitor"),
+            Some("resize_window")
+        );
+        assert!(matches!(
+            literal_proposal("resize_window", "Snap Chrome to the left"),
+            Some(Proposal::Resize { target: Some(t), action }) if t == "Chrome" && action == "left"
+        ));
+        assert!(matches!(
+            literal_proposal("resize_window", "Snap to the right"),
+            Some(Proposal::Resize { target: None, action }) if action == "right"
+        ));
+        assert!(matches!(
+            literal_proposal("resize_window", "Move Notepad to the next monitor"),
+            Some(Proposal::Resize { target: Some(t), action }) if t == "Notepad" && action == "next-monitor"
+        ));
+        assert!(matches!(
+            literal_proposal("resize_window", "Move Chrome to monitor 2"),
+            Some(Proposal::Resize { target: Some(t), action }) if t == "Chrome" && action == "monitor:2"
+        ));
+        assert!(matches!(
+            literal_proposal("resize_window", "Put the window on the left side"),
+            Some(Proposal::Resize { target: None, action }) if action == "left"
+        ));
+        assert!(matches!(
+            literal_proposal("resize_window", "Send it to the previous monitor"),
+            Some(Proposal::Resize { target: None, action }) if action == "prev-monitor"
+        ));
+        // Reminders
+        assert_eq!(
+            literal_proposal("remind_me", "Remind me in 10 minutes to stretch"),
+            Some(Proposal::Remind { seconds: 600, text: "stretch".into() })
+        );
+        assert_eq!(
+            literal_proposal("remind_me", "Set a timer for 5m"),
+            Some(Proposal::Remind { seconds: 300, text: "Reminder".into() })
+        );
+        assert_eq!(
+            literal_proposal("remind_me", "Remind me in one hour to call mom"),
+            Some(Proposal::Remind { seconds: 3600, text: "call mom".into() })
+        );
+        assert_eq!(
+            literal_proposal("remind_me", "Remind me to drink water in 30 seconds"),
+            Some(Proposal::Remind { seconds: 30, text: "drink water".into() })
+        );
+        assert_eq!(
+            literal_proposal("remind_me", "Remind me in half an hour to stretch"),
+            Some(Proposal::Remind { seconds: 1800, text: "stretch".into() })
+        );
+        assert_eq!(
+            literal_proposal("remind_me", "Remind me in 1 hour and 30 minutes to stretch"),
+            Some(Proposal::Remind { seconds: 5400, text: "stretch".into() })
+        );
+        assert_eq!(
+            literal_proposal("remind_me", "Remind me in 10 minutes to take a minute to breathe"),
+            Some(Proposal::Remind { seconds: 600, text: "take a minute to breathe".into() })
+        );
+        assert!(literal_proposal("remind_me", "Remind me").is_none());
+        assert_eq!(format_duration(600), "10 minutes");
+        assert_eq!(format_duration(5400), "1 hour 30 minutes");
+        assert_eq!(format_duration(90), "1 minute 30 seconds");
+        assert_eq!(
+            Proposal::Remind { seconds: 600, text: "stretch".into() }.label(),
+            "Remind in 10 minutes: stretch"
+        );
+    }
+    #[test]
+    fn routes_and_parses_music_profile_and_form_commands() {
+        assert_eq!(route("Play Shape of You"), Some("play_music"));
+        assert_eq!(route("Play songs by Adele"), Some("play_music"));
+        assert_eq!(route("Play some music"), Some("media_control"));
+        assert_eq!(route("Play music"), Some("media_control"));
+        assert_eq!(route("Play"), Some("media_control"));
+        assert!(matches!(
+            literal_proposal("play_music", "Play Shape of You"),
+            Some(Proposal::PlayMusic(q)) if q == "Shape of You"
+        ));
+        assert!(matches!(
+            literal_proposal("play_music", "Play songs by Adele"),
+            Some(Proposal::PlayMusic(q)) if q == "Adele"
+        ));
+        assert!(matches!(
+            literal_proposal("play_music", "Play the song Hello on Spotify"),
+            Some(Proposal::PlayMusic(q)) if q == "Hello"
+        ));
+        assert!(matches!(
+            literal_proposal("play_music", "Play Simon and Garfunkel"),
+            Some(Proposal::PlayMusic(q)) if q == "Simon and Garfunkel"
+        ));
+        assert!(literal_proposal("play_music", "Play some music").is_none());
+
+        assert_eq!(
+            route("Remember my email is john@example.com"),
+            Some("update_profile")
+        );
+        assert_eq!(route("Save my phone number as 555 0100"), Some("update_profile"));
+        assert_eq!(route("My email is john@example.com"), Some("update_profile"));
+        assert_eq!(route("Forget my email"), Some("update_profile"));
+        assert_eq!(route("Remember that tests run offline"), Some("remember_fact"));
+        assert_eq!(
+            literal_proposal("update_profile", "Remember my email is john@example.com"),
+            Some(Proposal::ProfileUpdate {
+                field: "email".into(),
+                value: Some("john@example.com".into())
+            })
+        );
+        assert_eq!(
+            literal_proposal("update_profile", "Save my phone number as 555 0100"),
+            Some(Proposal::ProfileUpdate {
+                field: "phone".into(),
+                value: Some("555 0100".into())
+            })
+        );
+        let p = literal_proposal("update_profile", "Remember my email is john@example.com").unwrap();
+        assert_eq!(p.argument(), Some("email"));
+        assert!(!p.label().contains("john@example.com"));
+        assert_eq!(
+            literal_proposal("update_profile", "Forget my email"),
+            Some(Proposal::ProfileUpdate {
+                field: "email".into(),
+                value: None
+            })
+        );
+
+        assert_eq!(route("Fill the form"), Some("fill_form"));
+        assert_eq!(route("Fill in the form for me"), Some("fill_form"));
+        assert_eq!(route("Fill out my details"), Some("fill_form"));
+        assert_eq!(route("Complete the form"), Some("fill_form"));
+        assert_eq!(
+            literal_proposal("fill_form", "Fill the form"),
+            Some(Proposal::FillForm { overwrite: false })
+        );
+        assert_eq!(
+            literal_proposal("fill_form", "Fill the form and replace existing text"),
+            Some(Proposal::FillForm { overwrite: true })
+        );
     }
     #[test]
     fn reads_json_after_log() {

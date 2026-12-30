@@ -1,10 +1,11 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("list", "click", "type")]
+    [ValidateSet("list", "click", "type", "form_fields", "fill")]
     [string]$Mode,
     [string]$TargetName = "",
     [string]$InputText = "",
-    [int]$SkipPid = 0
+    [int]$SkipPid = 0,
+    [string]$PayloadJson = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,6 +54,76 @@ function Get-TargetWindow {
 function Normalize-Text([string]$s) {
     if (-not $s) { return "" }
     return ($s -replace '[^a-zA-Z0-9]+', ' ').Trim().ToLower()
+}
+
+function Get-TextHint($el) {
+    $parts = @()
+    try {
+        foreach ($v in @($el.Current.Name, $el.Current.HelpText, $el.Current.AutomationId)) {
+            if ($v) {
+                $t = ([string]$v).Trim()
+                if ($t) { $parts += $t }
+            }
+        }
+    } catch { }
+    try {
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $sib = $walker.GetPreviousSibling($el)
+        $steps = 0
+        while ($sib -ne $null -and $steps -lt 3) {
+            $name = $sib.Current.Name
+            if ($name) {
+                $name = ([string]$name).Trim()
+                if ($name -and $name.Length -le 80) { $parts = @($name) + $parts }
+            }
+            $sib = $walker.GetPreviousSibling($sib)
+            $steps++
+        }
+        $parent = $walker.GetParent($el)
+        if ($parent -ne $null) {
+            $psib = $walker.GetPreviousSibling($parent)
+            if ($psib -ne $null -and $psib.Current.Name) {
+                $pn = ([string]$psib.Current.Name).Trim()
+                if ($pn -and $pn.Length -le 80) { $parts = @($pn) + $parts }
+            }
+        }
+    } catch { }
+    $seen = @{}
+    $unique = @()
+    foreach ($p in $parts) {
+        $key = $p.ToLower()
+        if (-not $seen.ContainsKey($key)) { $seen[$key] = $true; $unique += $p }
+    }
+    $hint = ($unique -join " ")
+    if ($hint.Length -gt 200) { $hint = $hint.Substring(0, 200) }
+    return $hint
+}
+
+function Get-FormFieldList {
+    $cond = New-Object System.Windows.Automation.OrCondition(@(
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)),
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ComboBox))
+    ))
+    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    $out = @()
+    $limit = [Math]::Min($all.Count, 600)
+    for ($i = 0; $i -lt $limit; $i++) {
+        if ($out.Count -ge 80) { break }
+        $el = $all.Item($i)
+        try {
+            if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) { continue }
+            if ($el.Current.IsPassword) { continue }
+            $valPat = $null
+            if (-not $el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valPat)) { continue }
+            if ($valPat.Current.IsReadOnly) { continue }
+            $value = ""
+            try { $value = [string]$valPat.Current.Value } catch { }
+            if ($value.Length -gt 500) { $value = $value.Substring(0, 500) }
+            $role = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+            $out += [PSCustomObject]@{ index = $out.Count; hint = (Get-TextHint $el); value = $value; role = $role; element = $el }
+        } catch { continue }
+    }
+    return $out
 }
 
 $hwnd = Get-TargetWindow
@@ -201,5 +272,57 @@ if ($Mode -eq "type") {
     } catch {
         Write-Output (@{ ok = $false; message = "Could not type into '$label': $($_.Exception.Message)" } | ConvertTo-Json -Compress)
     }
+    exit 0
+}
+
+if ($Mode -eq "form_fields") {
+    $fields = @(Get-FormFieldList)
+    $items = @($fields | ForEach-Object { [PSCustomObject]@{ index = $_.index; hint = $_.hint; value = $_.value; role = $_.role } })
+    Write-Output (@{ ok = $true; window = $winTitle; fields = $items } | ConvertTo-Json -Compress -Depth 5)
+    exit 0
+}
+
+if ($Mode -eq "fill") {
+    if (-not $PayloadJson) {
+        Write-Output (@{ ok = $false; message = "No fill data provided." } | ConvertTo-Json -Compress)
+        exit 0
+    }
+    $entries = @()
+    try { $entries = @($PayloadJson | ConvertFrom-Json) } catch {
+        Write-Output (@{ ok = $false; message = "Invalid fill data." } | ConvertTo-Json -Compress)
+        exit 0
+    }
+    $fields = @(Get-FormFieldList)
+    $filled = @()
+    $failed = @()
+    foreach ($entry in $entries) {
+        $idx = [int]$entry.index
+        $value = [string]$entry.value
+        $field = $null
+        foreach ($f in $fields) { if ($f.index -eq $idx) { $field = $f; break } }
+        if ($null -eq $field) { $failed += "field $($idx + 1)"; continue }
+        $label = if ($field.hint) { $field.hint } else { "field $($idx + 1)" }
+        if ($label.Length -gt 40) { $label = $label.Substring(0, 40) }
+        try {
+            $el = $field.element
+            $pat = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pat)) {
+                $pat.SetValue($value)
+                $got = [string]$pat.Current.Value
+                if ($got -eq $value) { $filled += $label } else { $failed += $label }
+            } else {
+                $el.SetFocus()
+                Start-Sleep -Milliseconds 120
+                [System.Windows.Forms.SendKeys]::SendWait('^a')
+                $escaped = [System.Text.RegularExpressions.Regex]::Replace($value, '([+^%~(){}\[\]])', '{$1}')
+                [System.Windows.Forms.SendKeys]::SendWait($escaped)
+                $filled += $label
+            }
+        } catch { $failed += $label }
+        Start-Sleep -Milliseconds 60
+    }
+    $ok = $filled.Count -gt 0
+    $msg = if ($ok) { "Filled $($filled.Count) field(s) in $winTitle." } else { "Could not fill any fields in $winTitle." }
+    Write-Output (@{ ok = $ok; message = $msg; filled = @($filled); failed = @($failed) } | ConvertTo-Json -Compress -Depth 4)
     exit 0
 }
