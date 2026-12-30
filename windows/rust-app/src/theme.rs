@@ -158,73 +158,91 @@ pub fn orb_energy(
 ) {
     let emitting = working || listening;
     let pulse = if emitting {
-        0.72 + 0.28 * (elapsed * 5.2).sin()
+        0.82 + 0.18 * (elapsed * 5.2).sin()
     } else if active {
-        0.85 + 0.15 * (elapsed * 2.0).sin()
+        0.9 + 0.1 * (elapsed * 2.0).sin()
     } else {
         1.0
     };
+    // Energy level: idle is a calm dark-glass ember; energy only really blooms while listening/working.
+    let energy = if emitting {
+        1.0
+    } else if active {
+        0.55
+    } else {
+        0.30
+    };
 
-    // Soft outer halo: several translucent rings, no solid disc.
-    for (scale, alpha) in [(1.16, 10.0), (1.06, 16.0), (0.96, 24.0), (0.86, 34.0)] {
+    // Barely-there outer halo, no solid disc.
+    for (scale, alpha) in [(1.14, 7.0), (1.04, 12.0), (0.95, 20.0)] {
         painter.circle_filled(
             center,
             radius * scale,
-            with_alpha(state, (alpha * pulse) as u8),
+            with_alpha(state, (alpha * (0.4 + 0.6 * energy) * pulse) as u8),
         );
     }
+    // Dark translucent glass body gives the orb depth without an opaque badge.
+    painter.circle_filled(
+        center,
+        radius * 0.94,
+        Color32::from_rgba_unmultiplied(8, 10, 14, (60.0 + 55.0 * energy) as u8),
+    );
 
     // Red vapor / smoke: linked particles rising and swirling outward from the sphere.
     // Emission speed and spread rise sharply while working or listening.
-    let puffs = 34u32;
+    let puffs = 26u32;
     for i in 0..puffs {
         let h1 = hash01(i, 1);
         let h2 = hash01(i, 7);
         let h3 = hash01(i, 19);
         let speed = if emitting {
-            0.55 + 0.55 * h1
+            0.50 + 0.45 * h1
         } else if active {
-            0.20 + 0.22 * h1
+            0.17 + 0.18 * h1
         } else {
-            0.09 + 0.10 * h1
+            0.07 + 0.08 * h1
         };
         let p = fract(elapsed * speed + h2);
-        let swirl = (elapsed * (0.5 + 0.7 * h3) + h1 * std::f32::consts::TAU).sin() * 0.55;
-        let angle = h3 * std::f32::consts::TAU + swirl + p * (h1 - 0.5) * 1.7;
-        let spread = if emitting { 0.85 } else if active { 0.62 } else { 0.46 };
+        let swirl = (elapsed * (0.4 + 0.5 * h3) + h1 * std::f32::consts::TAU).sin() * 0.5;
+        let angle = h3 * std::f32::consts::TAU + swirl + p * (h1 - 0.5) * 1.6;
+        let spread = if emitting { 0.78 } else if active { 0.52 } else { 0.38 };
         let dist = radius * (0.40 + p * spread);
-        let rise = p * p * radius * (if emitting { 0.22 } else { 0.12 });
+        let rise = p * p * radius * (if emitting { 0.22 } else { 0.10 });
         let pos = center
             + egui::vec2(angle.cos() * dist, angle.sin() * dist - rise);
-        let fade = (1.0 - p).powf(1.6);
+        let fade = (1.0 - p).powf(1.8);
         let base = if working {
-            150.0
+            96.0
         } else if listening {
-            128.0
+            80.0
         } else if active {
-            74.0
+            42.0
         } else {
-            36.0
+            14.0
         };
-        let alpha = (fade * base * (0.55 + 0.45 * h1)).clamp(0.0, 255.0) as u8;
-        let smoke = lerp_color(Color32::from_rgb(164, 14, 28), Color32::from_rgb(255, 103, 58), p * 0.85 + h2 * 0.15);
-        let size = radius * (0.075 + 0.20 * p) * (0.75 + 0.55 * h1);
+        let alpha = (fade * base * (0.5 + 0.5 * h1)).clamp(0.0, 255.0) as u8;
+        let smoke = lerp_color(
+            Color32::from_rgb(128, 12, 24),
+            Color32::from_rgb(232, 74, 48),
+            p * 0.8 + h2 * 0.12,
+        );
+        let size = radius * (0.06 + 0.17 * p) * (0.7 + 0.5 * h1);
         // Outer wispy veil plus denser ember center.
-        painter.circle_filled(pos, size * 1.65, with_alpha(smoke, (alpha as f32 * 0.42) as u8));
+        painter.circle_filled(pos, size * 1.8, with_alpha(smoke, (alpha as f32 * 0.38) as u8));
         painter.circle_filled(pos, size, with_alpha(smoke, alpha));
-        // A few hot sparks ride the vapor.
-        if i % 5 == 0 && p > 0.12 && alpha > 24 {
+        // A few dim embers ride the vapor.
+        if i % 9 == 0 && p > 0.15 && alpha > 26 {
             painter.circle_filled(
                 pos,
-                (radius * 0.028).max(1.1),
-                with_alpha(ACCENT_HOT, alpha.min(215)),
+                (radius * 0.022).max(1.0),
+                with_alpha(lerp_color(state, ACCENT_HOT, 0.5), alpha.min(170)),
             );
         }
     }
 
     // Power arcs: jagged crimson-white lightning leaping off the sphere while working/listening.
     if emitting {
-        let arcs = 5u32;
+        let arcs = 4u32;
         let bucket = (elapsed * 7.5) as u32;
         for k in 0..arcs {
             let seed = bucket.wrapping_mul(31).wrapping_add(k * 977);
@@ -246,29 +264,44 @@ pub fn orb_energy(
                 let next = center + egui::vec2(ang.cos(), ang.sin()) * r;
                 painter.line_segment(
                     [prev, next],
-                    Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(214, 28, 46, 70)),
+                    Stroke::new(2.4_f32, Color32::from_rgba_unmultiplied(214, 28, 46, 44)),
                 );
                 painter.line_segment(
                     [prev, next],
-                    Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 214, 196, 210)),
+                    Stroke::new(0.85_f32, Color32::from_rgba_unmultiplied(255, 188, 168, 175)),
                 );
                 prev = next;
             }
         }
     }
 
-    // Molten core, brightest while emitting.
+    // Ember core: a deep crimson ember at idle, hot only while emitting.
     let core_hot = if emitting {
-        lerp_color(state, Color32::from_rgb(255, 244, 236), 0.72)
+        lerp_color(state, Color32::from_rgb(255, 206, 186), 0.42)
     } else if active {
-        lerp_color(state, Color32::from_rgb(255, 230, 220), 0.45)
+        lerp_color(state, Color32::from_rgb(255, 160, 140), 0.20)
     } else {
-        lerp_color(state, Color32::from_rgb(255, 210, 200), 0.22)
+        lerp_color(state, Color32::from_rgb(220, 60, 54), 0.06)
     };
-    for (scale, alpha) in [(0.74, 34.0), (0.58, 70.0), (0.44, 130.0), (0.31, 200.0), (0.17, 235.0)] {
-        let c = if scale <= 0.44 { core_hot } else { state };
-        painter.circle_filled(center, radius * scale, with_alpha(c, (alpha * pulse) as u8));
+    for (scale, alpha) in [(0.66, 16.0), (0.50, 38.0), (0.36, 72.0), (0.23, 118.0), (0.11, 168.0)] {
+        let c = if scale <= 0.36 { core_hot } else { state };
+        let a = (alpha * (0.35 + 0.65 * energy) * pulse).clamp(0.0, 255.0) as u8;
+        painter.circle_filled(center, radius * scale, with_alpha(c, a));
     }
+    // Thin machined rim around the glass body.
+    painter.circle_stroke(
+        center,
+        radius * 0.94,
+        Stroke::new(
+            1.0_f32,
+            with_alpha(state, (70.0 + 90.0 * energy * pulse) as u8),
+        ),
+    );
+    painter.circle_stroke(
+        center,
+        radius * 0.90,
+        Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(198, 210, 224, 28)),
+    );
 
     // Rotating wireframe globe, faster while capturing/working.
     let angle = elapsed
@@ -287,8 +320,8 @@ pub fn orb_energy(
         let z = lat.cos() * (lon + angle).sin();
         center + egui::vec2(x * (sphere * 0.3867), (y * 0.96 - z * 0.28) * (sphere * 0.3867))
     };
-    let bright = Color32::from_rgba_unmultiplied(250, 46, 58, 205);
-    let dim = Color32::from_rgba_unmultiplied(182, 22, 40, 150);
+    let bright = Color32::from_rgba_unmultiplied(232, 42, 54, (105.0 + 75.0 * energy) as u8);
+    let dim = Color32::from_rgba_unmultiplied(158, 18, 32, (55.0 + 48.0 * energy) as u8);
     for i in 1..8 {
         let lat = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 8.0;
         for j in 0..16 {
@@ -298,14 +331,14 @@ pub fn orb_energy(
                     project(lat, lon),
                     project(lat, lon + std::f32::consts::TAU / 16.0),
                 ],
-                Stroke::new(1.5_f32, bright),
+                Stroke::new(1.05_f32, bright),
             );
             painter.line_segment(
                 [
                     project(lat, lon),
                     project(lat + std::f32::consts::PI / 8.0, lon + std::f32::consts::PI / 16.0),
                 ],
-                Stroke::new(1.0_f32, dim),
+                Stroke::new(0.7_f32, dim),
             );
         }
     }
@@ -321,19 +354,27 @@ pub fn orb_energy(
         0.7
     };
     let tilt = 0.38;
-    let tail = 30;
+    let tail = 24;
+    let ring_base = if emitting {
+        145.0
+    } else if active {
+        68.0
+    } else {
+        38.0
+    };
+    let ring_color = lerp_color(ACCENT, ACCENT_HOT, 0.35 + 0.45 * energy);
     for s in 0..tail {
-        let t0 = elapsed * ring_speed - s as f32 * 0.09;
-        let t1 = t0 - 0.09;
+        let t0 = elapsed * ring_speed - s as f32 * 0.11;
+        let t1 = t0 - 0.11;
         let ring = |t: f32| {
             let x = t.cos() * radius * 0.92;
             let y = t.sin() * radius * 0.92 * tilt;
             center + egui::vec2(y * 0.35 + x, y * 0.9 - x * 0.12)
         };
-        let alpha = (1.0 - s as f32 / tail as f32).powi(2) * if emitting { 190.0 } else { 95.0 };
+        let alpha = (1.0 - s as f32 / tail as f32).powi(2) * ring_base;
         painter.line_segment(
             [ring(t0), ring(t1)],
-            Stroke::new(1.6_f32, with_alpha(ACCENT_HOT, alpha as u8)),
+            Stroke::new(1.15_f32, with_alpha(ring_color, alpha as u8)),
         );
     }
 }
