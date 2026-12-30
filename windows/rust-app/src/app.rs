@@ -615,12 +615,15 @@ impl App {
             self.status = e;
         }
     }
-    fn save_memory(&mut self) {
+    /// Writes memory to disk without touching the status line on success, so background
+    /// bookkeeping (routine counts, imports) never replaces the action's real result or toast.
+    fn save_memory(&mut self) -> bool {
         match self.memory.save(&self.root.join("memory.json")) {
-            Ok(()) => self.status = "Memory saved".into(),
+            Ok(()) => true,
             Err(e) => {
                 self.status = e;
                 self.memory = Memory::load(&self.root.join("memory.json"));
+                false
             }
         }
     }
@@ -2411,7 +2414,9 @@ impl App {
                 &self.fact_category,
             ) {
                 self.fact.clear();
-                self.save_memory();
+                if self.save_memory() {
+                    self.status = "Fact saved to project memory".into();
+                }
             } else {
                 self.status = "Empty, duplicate or over 2,000 characters.".into();
             }
@@ -2425,8 +2430,8 @@ impl App {
                     report.removed_duplicates, report.removed_subsumed, report.total_remaining
                 );
             }
-            if ui.button("Save memory settings").clicked() {
-                self.save_memory();
+            if ui.button("Save memory settings").clicked() && self.save_memory() {
+                self.status = "Memory saved".into();
             }
         });
         ui.separator();
