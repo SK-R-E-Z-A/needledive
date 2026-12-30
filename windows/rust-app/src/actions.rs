@@ -1,0 +1,915 @@
+use serde::Deserialize;
+use std::os::windows::process::CommandExt;
+use std::{
+    ffi::OsStr,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+};
+use windows_sys::Win32::UI::{
+    Shell::ShellExecuteW,
+    WindowsAndMessaging::{
+        GetForegroundWindow, IsWindow, PostMessageW, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
+    },
+};
+
+pub const SETTINGS_PAGES: &[(&str, &str)] = &[
+    ("display", "ms-settings:display"),
+    ("sound", "ms-settings:sound"),
+    ("storage", "ms-settings:storagesense"),
+    ("apps", "ms-settings:appsfeatures"),
+    ("default apps", "ms-settings:defaultapps"),
+    ("personalization", "ms-settings:personalization"),
+    ("themes", "ms-settings:themes"),
+    ("date and time", "ms-settings:dateandtime"),
+    ("language", "ms-settings:regionlanguage"),
+    ("notifications", "ms-settings:notifications"),
+    ("bluetooth", "ms-settings:bluetooth"),
+    ("about", "ms-settings:about"),
+];
+
+pub fn settings_page(page: &str) -> Result<String, String> {
+    let uri = SETTINGS_PAGES
+        .iter()
+        .find(|(name, _)| *name == page)
+        .map(|(_, uri)| *uri)
+        .ok_or("Unknown Windows Settings page")?;
+    open(OsStr::new(uri))?;
+    Ok(format!("Opened Windows {page} settings"))
+}
+
+pub fn scroll(down: bool) -> Result<String, String> {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: if down { (-360i32) as u32 } else { 360 },
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+    if sent == 1 {
+        Ok(format!("Scrolled {}", if down { "down" } else { "up" }))
+    } else {
+        Err("Windows did not accept the scroll input.".into())
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct InstalledApp {
+    name: String,
+    #[serde(rename = "AppID")]
+    app_id: String,
+    #[serde(default)]
+    executable: bool,
+}
+fn app_cache() -> &'static Mutex<Option<(Instant, Vec<InstalledApp>)>> {
+    static APPS: OnceLock<Mutex<Option<(Instant, Vec<InstalledApp>)>>> = OnceLock::new();
+    APPS.get_or_init(|| Mutex::new(None))
+}
+fn discover_apps() -> Result<Vec<InstalledApp>, String> {
+    let script = include_str!("installed-apps.ps1");
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("Could not read Windows application names".into());
+    }
+    let mut list: Vec<InstalledApp> =
+        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let mut browsers = std::collections::HashSet::new();
+    list.retain(|app| browser_family(&app.name).is_none_or(|(family, _)| browsers.insert(family)));
+    Ok(list)
+}
+fn apps() -> Result<Vec<InstalledApp>, String> {
+    let mut cache = app_cache().lock().map_err(|e| e.to_string())?;
+    if let Some((at, apps)) = cache.as_ref() {
+        if at.elapsed() < Duration::from_secs(300) {
+            return Ok(apps.clone());
+        }
+    }
+    let list = discover_apps()?;
+    *cache = Some((Instant::now(), list.clone()));
+    Ok(list)
+}
+pub fn refresh_apps() -> Result<Vec<String>, String> {
+    let list = discover_apps()?;
+    let names = list.iter().map(|a| a.name.clone()).collect();
+    *app_cache().lock().map_err(|e| e.to_string())? = Some((Instant::now(), list));
+    Ok(names)
+}
+
+fn title_segments(title: &str) -> Vec<String> {
+    title
+        .replace(" | ", " - ")
+        .replace(" — ", " - ")
+        .split(" - ")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+pub fn speech_keywords() -> Vec<String> {
+    let mut words = Vec::new();
+    // Installed app names go first so noisy open-window titles cannot crowd them out.
+    if let Ok(list) = apps() {
+        for app in &list {
+            if let Some((family, _)) = browser_family(&app.name) {
+                let title = format!("{}{}", &family[..1].to_uppercase(), &family[1..]);
+                words.push(format!("{title} browser"));
+                words.push(app.name.clone());
+            }
+        }
+        words.extend(list.iter().map(|a| a.name.clone()));
+    }
+    if let Ok(windows) = running_windows() {
+        for win in &windows {
+            if is_protected_process(&win.process_name) {
+                continue;
+            }
+            words.push(win.process_name.clone());
+            for seg in title_segments(&win.main_window_title) {
+                if seg.chars().count() <= 40 {
+                    words.push(seg);
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    words
+        .into_iter()
+        .filter(|s| {
+            !s.is_empty()
+                && s.chars().count() <= 60
+                && !s.chars().any(char::is_control)
+                && seen.insert(norm(s))
+        })
+        .take(256)
+        .collect()
+}
+fn wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(Some(0)).collect()
+}
+pub fn open(target: &OsStr) -> Result<(), String> {
+    let operation = wide(OsStr::new("open"));
+    let target = wide(target);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        Err(format!(
+            "Windows could not open the target ({})",
+            result as isize
+        ))
+    } else {
+        Ok(())
+    }
+}
+fn norm(s: &str) -> String {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn browser_family(name: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let n = norm(name);
+    let families: &[(&str, &[&str])] = &[
+        (
+            "brave",
+            &[
+                "brave",
+                "brave browser",
+                "brave web browser",
+                "brayv browser",
+                "breathe browser",
+                "breathe",
+                "breath browser",
+                "breath",
+            ],
+        ),
+        (
+            "chrome",
+            &[
+                "google chrome",
+                "chrome",
+                "chrome browser",
+                "google chrome browser",
+            ],
+        ),
+        (
+            "edge",
+            &["microsoft edge", "edge", "edge browser", "msedge"],
+        ),
+        (
+            "firefox",
+            &["mozilla firefox", "firefox", "firefox browser"],
+        ),
+        ("opera", &["opera", "opera browser"]),
+        ("vivaldi", &["vivaldi", "vivaldi browser"]),
+    ];
+    families
+        .iter()
+        .find(|(_, aliases)| {
+            aliases.iter().any(|a| *a == n)
+                && !matches!(
+                    n.as_str(),
+                    "breathe" | "breathe browser" | "breath" | "breath browser" | "brayv browser"
+                )
+        })
+        .map(|(family, aliases)| (*family, *aliases))
+}
+
+fn aliases(name: &str) -> Vec<String> {
+    let mut result = vec![norm(name)];
+    if let Some((_, family)) = browser_family(name) {
+        result.extend(family.iter().map(|s| s.to_string()));
+    }
+    result
+}
+
+fn voice_match(query: &str, names: &[String]) -> Option<String> {
+    let query = norm(query);
+    if query.len() < 4 || query.len() > 60 || query == "browser" || query == "web browser" {
+        return None;
+    }
+    let mut scores: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let score = aliases(name)
+                .iter()
+                .map(|alias| distance(&query, alias))
+                .min()
+                .unwrap_or(usize::MAX);
+            (score, name)
+        })
+        .collect();
+    scores.sort_by_key(|(score, _)| *score);
+    let (best, name) = scores.first()?;
+    if *best > 2
+        || scores
+            .iter()
+            .skip(1)
+            .any(|(score, other)| *score == *best && norm(other) != norm(name))
+    {
+        return None;
+    }
+    Some((*name).clone())
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let old = row[j + 1];
+            row[j + 1] = (row[j] + 1)
+                .min(old + 1)
+                .min(diagonal + usize::from(x != *y));
+            diagonal = old;
+        }
+    }
+    row[b.len()]
+}
+
+fn normalize_misheard_close_verb(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    for bad in ["cloud's ", "clouds ", "clothes ", "claws ", "cloes "] {
+        if lower.starts_with(bad) {
+            return Some(format!("Close {}", text[bad.len()..].trim()));
+        }
+    }
+    None
+}
+
+fn match_voice_window(query: &str, windows: &[RunningWindow]) -> Option<String> {
+    let q = norm(query);
+    if q.len() < 4 || q.len() > 60 {
+        return None;
+    }
+    let mut candidates: Vec<(String, isize)> = Vec::new();
+    for win in windows {
+        if is_protected_process(&win.process_name) {
+            continue;
+        }
+        candidates.push((win.process_name.clone(), win.hwnd));
+        for seg in title_segments(&win.main_window_title) {
+            if seg.chars().count() <= 60 {
+                candidates.push((seg, win.hwnd));
+            }
+        }
+    }
+    // 1. Exact or fuzzy match against window process names / title segments.
+    let mut fuzzy: Vec<(usize, &str, isize)> = candidates
+        .iter()
+        .map(|(name, hwnd)| {
+            let best = aliases(name)
+                .iter()
+                .map(|a| distance(&q, a))
+                .min()
+                .unwrap_or(usize::MAX);
+            (best, name.as_str(), *hwnd)
+        })
+        .collect();
+    fuzzy.sort_by_key(|(d, _, _)| *d);
+    if let Some((best, name, hwnd)) = fuzzy.first().copied() {
+        if best <= 2
+            && !fuzzy
+                .iter()
+                .skip(1)
+                .any(|(d, _, other_hwnd)| *d == best && *other_hwnd != hwnd)
+        {
+            return Some(name.to_owned());
+        }
+    }
+    // 2. Unique substring match against title segments / process names (e.g. "book" -> "Facebook").
+    let mut subs: Vec<(&str, isize)> = candidates
+        .iter()
+        .filter(|(name, _)| norm(name).contains(&q))
+        .map(|(name, hwnd)| (name.as_str(), *hwnd))
+        .collect();
+    subs.sort_by_key(|(_, hwnd)| *hwnd);
+    subs.dedup_by_key(|(_, hwnd)| *hwnd);
+    if subs.len() == 1 {
+        return Some(subs[0].0.to_owned());
+    }
+    None
+}
+
+fn correct_voice_close_with(text: &str, windows: &[RunningWindow]) -> Option<String> {
+    let cleaned = crate::cactus::clean_command(text);
+    let normalized_text = normalize_misheard_close_verb(&cleaned).unwrap_or(cleaned);
+    let lower = normalized_text.to_lowercase();
+    let (prefix, verb_label) = [
+        ("close ", "Close"),
+        ("quit ", "Close"),
+        ("exit ", "Close"),
+        ("maximize ", "Maximize"),
+        ("minimize ", "Minimize"),
+        ("restore ", "Restore"),
+    ]
+    .iter()
+    .find(|(p, _)| lower.starts_with(*p))?;
+    let raw = normalized_text
+        .get(prefix.len()..)?
+        .trim()
+        .trim_end_matches(['.', ',', '?', '!']);
+    let query = raw.strip_prefix("like ").unwrap_or(raw);
+    let query = query.strip_prefix("the ").unwrap_or(query);
+    let query = query.strip_suffix(" please").unwrap_or(query);
+    if query.contains(['\\', '/', ':']) || norm(query).contains(" and ") {
+        return None;
+    }
+    let matched = match_voice_window(query, windows)?;
+    if norm(query) == norm(&matched) && *verb_label == "Close" {
+        return None;
+    }
+    Some(format!("{verb_label} {matched}"))
+}
+
+pub fn correct_voice_app(text: &str) -> String {
+    let trimmed = crate::cactus::clean_command(text);
+    let lower = trimmed.to_lowercase();
+    if let Some(open_prefix) = [
+        "open up ",
+        "open ",
+        "launch ",
+        "start ",
+        "bring up ",
+        "run ",
+        "fire up ",
+    ]
+    .iter()
+    .find(|p| lower.starts_with(**p))
+    {
+        if let Some(raw) = trimmed.get(open_prefix.len()..) {
+            let raw = raw.trim().trim_end_matches(['.', ',', '?', '!']);
+            let query = raw.strip_prefix("like ").unwrap_or(raw);
+            let query = query.strip_prefix("the ").unwrap_or(query);
+            let query = query.strip_suffix(" please").unwrap_or(query);
+            if !query.contains(['\\', '/', ':']) && !norm(query).contains(" and ") {
+                let mut names = vec!["Notepad".to_owned(), "Calculator".to_owned()];
+                if let Ok(list) = apps() {
+                    names.extend(list.iter().map(|a| a.name.clone()));
+                }
+                let matched = voice_match(query, &names).or_else(|| {
+                    query.strip_prefix("it ").and_then(|q| voice_match(q, &names))
+                });
+                if let Some(name) = matched {
+                    if norm(query) != norm(&name) {
+                        return format!("Open {name}");
+                    }
+                    return text.to_owned();
+                }
+            }
+        }
+    }
+    if let Ok(windows) = running_windows() {
+        if let Some(corrected) = correct_voice_close_with(text, &windows) {
+            return corrected;
+        }
+    }
+    text.to_owned()
+}
+pub fn open_application(name: &str) -> Result<String, String> {
+    let query = norm(name);
+    if query.is_empty() {
+        return Err("Enter an application name.".into());
+    }
+    let list = apps()?;
+    let mut matches: Vec<_> = list.iter().filter(|a| norm(&a.name) == query).collect();
+    if matches.is_empty() {
+        matches = list
+            .iter()
+            .filter(|a| aliases(&a.name).contains(&query))
+            .collect();
+    }
+    if matches.is_empty() {
+        let term = format!(" {query} ");
+        matches = list
+            .iter()
+            .filter(|a| format!(" {} ", norm(&a.name)).contains(&term))
+            .collect();
+    }
+    matches.sort_by(|a, b| a.name.cmp(&b.name));
+    matches.dedup_by(|a, b| a.app_id == b.app_id);
+    match matches.as_slice() {
+        [app] => {
+            if app.executable {
+                open(OsStr::new(&app.app_id))?;
+            } else {
+                open(OsStr::new(&format!("shell:AppsFolder\\{}", app.app_id)))?;
+            }
+            Ok(format!("Opened {}", app.name))
+        }
+        [] => Err(format!("No installed Start menu app matches “{name}”.")),
+        _ => Err(format!(
+            "Several apps match: {}. Use the full name.",
+            matches
+                .iter()
+                .take(6)
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+pub fn path_target(value: &str, project: &str, directory: bool) -> Result<String, String> {
+    let p = PathBuf::from(value);
+    let p = if p.is_absolute() {
+        p
+    } else if !project.is_empty() {
+        Path::new(project).join(p)
+    } else {
+        return Err("Set a project folder or provide a full path.".into());
+    };
+    if (directory && !p.is_dir()) || (!directory && !p.is_file()) {
+        return Err(format!("{} was not found.", p.display()));
+    }
+    open(p.as_os_str())?;
+    Ok(format!("Opened {}", p.display()))
+}
+pub fn website(value: &str) -> Result<String, String> {
+    let url = url::Url::parse(value)
+        .or_else(|_| url::Url::parse(&format!("https://{value}")))
+        .map_err(|_| "Enter a website address.".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("Only HTTP and HTTPS websites are supported.".into());
+    }
+    open(OsStr::new(url.as_str()))?;
+    Ok(format!("Opened {}", url))
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RunningWindow {
+    id: u32,
+    process_name: String,
+    main_window_title: String,
+    hwnd: isize,
+}
+
+fn running_windows() -> Result<Vec<RunningWindow>, String> {
+    let script = r#"@(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [PSCustomObject]@{ Id = $_.Id; ProcessName = $_.ProcessName; MainWindowTitle = $_.MainWindowTitle; Hwnd = [int64]$_.MainWindowHandle } }) | ConvertTo-Json -Compress"#;
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("Could not read running Windows applications.".into());
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if text.is_empty() || text == "null" {
+        return Ok(vec![]);
+    }
+    if text.starts_with('[') {
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    } else {
+        let single: RunningWindow = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        Ok(vec![single])
+    }
+}
+
+fn is_protected_process(process_name: &str) -> bool {
+    matches!(
+        process_name.to_lowercase().as_str(),
+        "explorer"
+            | "dwm"
+            | "csrss"
+            | "winlogon"
+            | "services"
+            | "lsass"
+            | "system"
+            | "needledive-windows"
+    )
+}
+
+fn match_window<'a>(query: &str, windows: &'a [RunningWindow]) -> Result<&'a RunningWindow, String> {
+    let q = norm(query);
+    if q.is_empty() {
+        return Err("Name the running application.".into());
+    }
+    let allowed: Vec<&RunningWindow> = windows
+        .iter()
+        .filter(|w| !is_protected_process(&w.process_name))
+        .collect();
+    let mut matches: Vec<&RunningWindow> = allowed
+        .iter()
+        .copied()
+        .filter(|w| norm(&w.process_name) == q || norm(&w.main_window_title) == q)
+        .collect();
+    if matches.is_empty() {
+        matches = allowed
+            .iter()
+            .copied()
+            .filter(|w| {
+                aliases(&w.process_name).contains(&q)
+                    || aliases(&w.main_window_title).contains(&q)
+                    || browser_family(&w.process_name).is_some_and(|(_, al)| al.contains(&q.as_str()))
+            })
+            .collect();
+    }
+    if matches.is_empty() {
+        let term = format!(" {q} ");
+        matches = allowed
+            .iter()
+            .copied()
+            .filter(|w| {
+                format!(" {} ", norm(&w.process_name)).contains(&term)
+                    || format!(" {} ", norm(&w.main_window_title)).contains(&term)
+            })
+            .collect();
+    }
+    matches.sort_by_key(|w| w.hwnd);
+    matches.dedup_by_key(|w| w.hwnd);
+    match matches.as_slice() {
+        [win] => Ok(win),
+        [] => Err(format!("No running window matches “{query}”.")),
+        _ => Err(format!(
+            "Several running windows match “{query}”: {}. Be more specific.",
+            matches
+                .iter()
+                .take(4)
+                .map(|w| if w.main_window_title.is_empty() {
+                    w.process_name.as_str()
+                } else {
+                    w.main_window_title.as_str()
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+pub fn close_application(name: &str) -> Result<String, String> {
+    let windows = running_windows()?;
+    let win = match_window(name, &windows)?;
+    let hwnd = win.hwnd as *mut std::ffi::c_void;
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return Err("That window is no longer open.".into());
+    }
+    let ok = unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    if ok != 0 {
+        Ok(format!(
+            "Requested close for {} ({})",
+            win.process_name, win.id
+        ))
+    } else {
+        Err(format!("Windows declined to close {}.", win.process_name))
+    }
+}
+
+pub fn resize_window(target: Option<&str>, action: &str) -> Result<String, String> {
+    let (hwnd, label) = if let Some(name) = target.map(str::trim).filter(|s| !s.is_empty()) {
+        let windows = running_windows()?;
+        let win = match_window(name, &windows)?;
+        (win.hwnd as *mut std::ffi::c_void, win.process_name.clone())
+    } else {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_null() {
+            return Err("No active window found.".into());
+        }
+        (fg, "active window".into())
+    };
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return Err("That window is no longer open.".into());
+    }
+    match action.trim().to_lowercase().as_str() {
+        "maximize" => {
+            unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
+            Ok(format!("Maximized {label}"))
+        }
+        "minimize" => {
+            unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+            Ok(format!("Minimized {label}"))
+        }
+        "restore" => {
+            unsafe { ShowWindow(hwnd, SW_RESTORE) };
+            Ok(format!("Restored {label}"))
+        }
+        dims => {
+            let (w_str, h_str) = dims
+                .split_once('x')
+                .ok_or_else(|| format!("Unsupported resize action: {action}"))?;
+            let width: i32 = w_str
+                .trim()
+                .parse()
+                .map_err(|_| "Invalid window width.".to_string())?;
+            let height: i32 = h_str
+                .trim()
+                .parse()
+                .map_err(|_| "Invalid window height.".to_string())?;
+            if !(200..=7680).contains(&width) || !(150..=4320).contains(&height) {
+                return Err("Window size must be between 200x150 and 7680x4320.".into());
+            }
+            unsafe {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    width,
+                    height,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            Ok(format!("Resized {label} to {width}x{height}"))
+        }
+    }
+}
+
+fn run_uia(mode: &str, target: &str, text: &str) -> Result<serde_json::Value, String> {
+    let mut script = tempfile::Builder::new()
+        .suffix(".ps1")
+        .tempfile()
+        .map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut script, include_str!("uia.ps1").as_bytes())
+        .map_err(|e| e.to_string())?;
+    let pid = std::process::id().to_string();
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(script.path())
+        .args([
+            "-Mode",
+            mode,
+            "-TargetName",
+            target,
+            "-InputText",
+            text,
+            "-SkipPid",
+            &pid,
+        ])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "UI Automation failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let line = raw
+        .lines()
+        .rev()
+        .find(|l| l.trim().starts_with('{'))
+        .ok_or_else(|| "UI Automation returned no result.".to_string())?;
+    serde_json::from_str(line).map_err(|e| e.to_string())
+}
+
+pub fn click_element(name: &str) -> Result<String, String> {
+    let v = run_uia("click", name, "")?;
+    let msg = v
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Done")
+        .to_owned();
+    if v.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        Ok(msg)
+    } else {
+        Err(msg)
+    }
+}
+
+pub fn type_in_element(target: Option<&str>, text: &str) -> Result<String, String> {
+    let v = run_uia("type", target.unwrap_or(""), text)?;
+    let msg = v
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Done")
+        .to_owned();
+    if v.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        Ok(msg)
+    } else {
+        Err(msg)
+    }
+}
+
+pub fn list_ui_elements() -> Result<String, String> {
+    let v = run_uia("list", "", "")?;
+    if v.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(v
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Could not inspect active window.")
+            .to_owned());
+    }
+    let window = v
+        .get("window")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Active window");
+    let elements = v
+        .get("elements")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if elements.is_empty() {
+        return Ok(format!("No interactive elements found in {window}."));
+    }
+    let mut lines = vec![format!("Window: {window}")];
+    for el in elements {
+        let role = el
+            .get("role")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Control");
+        let name = el
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        lines.push(format!("- [{role}] {name}"));
+    }
+    Ok(lines.join("\n"))
+}
+
+pub fn search_project(root: &Path, query: &str) -> Result<Vec<String>, String> {
+    if !root.is_dir() {
+        return Err("Choose a project folder in Workspace first.".into());
+    }
+    let query = query.to_lowercase();
+    let mut stack = vec![root.to_path_buf()];
+    let mut found = vec![];
+    let mut visited = 0;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 5000 {
+                return Ok(found);
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().to_string();
+            if kind.is_dir()
+                && !matches!(name.as_str(), ".git" | "target" | "node_modules" | ".venv")
+            {
+                stack.push(entry.path());
+            } else if kind.is_file() && name.to_lowercase().contains(&query) {
+                found.push(entry.path().display().to_string());
+                if found.len() >= 100 {
+                    return Ok(found);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn corrects_only_unique_close_names() {
+        let names = vec!["Notepad".to_owned(), "Calculator".to_owned()];
+        assert_eq!(voice_match("nopad", &names).as_deref(), Some("Notepad"));
+        assert_eq!(voice_match("unrelated", &names), None);
+        assert_eq!(
+            voice_match("testa", &["testb".into(), "testc".into()]),
+            None
+        );
+    }
+    #[test]
+    fn browser_aliases_require_an_installed_browser() {
+        let names = vec!["Brave".into(), "Google Chrome".into(), "Microsoft Edge".into()];
+        assert_eq!(voice_match("breathe browser", &names).as_deref(), Some("Brave"));
+        assert_eq!(voice_match("breath browser", &names).as_deref(), Some("Brave"));
+        assert_eq!(voice_match("breath", &names).as_deref(), Some("Brave"));
+        assert_eq!(voice_match("Brave browser", &names).as_deref(), Some("Brave"));
+        assert_eq!(voice_match("chrome browser", &names).as_deref(), Some("Google Chrome"));
+        assert_eq!(voice_match("breathe browser", &names[1..]), None);
+        assert_eq!(voice_match("browser", &names), None);
+    }
+    #[test]
+    fn matches_running_windows_and_protects_system_processes() {
+        let windows = vec![
+            RunningWindow {
+                id: 1,
+                process_name: "notepad".into(),
+                main_window_title: "notes.txt - Notepad".into(),
+                hwnd: 100,
+            },
+            RunningWindow {
+                id: 2,
+                process_name: "brave".into(),
+                main_window_title: "New Tab - Brave".into(),
+                hwnd: 200,
+            },
+            RunningWindow {
+                id: 3,
+                process_name: "explorer".into(),
+                main_window_title: "Program Manager".into(),
+                hwnd: 300,
+            },
+        ];
+        assert_eq!(match_window("Notepad", &windows).unwrap().hwnd, 100);
+        assert_eq!(match_window("breath browser", &windows).unwrap().hwnd, 200);
+        assert!(match_window("explorer", &windows).is_err());
+        assert!(match_window("unknown", &windows).is_err());
+    }
+    #[test]
+    fn corrects_misheard_close_against_open_windows() {
+        let windows = vec![RunningWindow {
+            id: 1,
+            process_name: "brave".into(),
+            main_window_title: "Facebook - Brave".into(),
+            hwnd: 100,
+        }];
+        assert_eq!(
+            correct_voice_close_with("close book", &windows).as_deref(),
+            Some("Close Facebook")
+        );
+        assert_eq!(
+            correct_voice_close_with("cloud's book", &windows).as_deref(),
+            Some("Close Facebook")
+        );
+        let ambiguous = vec![
+            RunningWindow {
+                id: 1,
+                process_name: "brave".into(),
+                main_window_title: "Facebook - Brave".into(),
+                hwnd: 100,
+            },
+            RunningWindow {
+                id: 2,
+                process_name: "notepad".into(),
+                main_window_title: "Notebook - Notepad".into(),
+                hwnd: 200,
+            },
+        ];
+        assert_eq!(correct_voice_close_with("close book", &ambiguous), None);
+        assert_eq!(correct_voice_close_with("close xyzzy", &windows), None);
+    }
+}

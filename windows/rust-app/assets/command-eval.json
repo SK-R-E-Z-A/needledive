@@ -1,0 +1,397 @@
+[
+  {
+    "text": "Open Calculator",
+    "kind": "open_application",
+    "argument": "Calculator"
+  },
+  {
+    "text": "Launch Calculator",
+    "kind": "open_application",
+    "argument": "Calculator"
+  },
+  {
+    "text": "Bring up Notepad",
+    "kind": "open_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Start Notepad",
+    "kind": "open_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Open Chrome",
+    "kind": "open_application",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Launch Spotify",
+    "kind": "open_application",
+    "argument": "Spotify"
+  },
+  {
+    "text": "Open Visual Studio Code",
+    "kind": "open_application",
+    "argument": "Visual Studio Code"
+  },
+  {
+    "text": "Start Paint",
+    "kind": "open_application",
+    "argument": "Paint"
+  },
+  {
+    "text": "Open Firefox",
+    "kind": "open_application",
+    "argument": "Firefox"
+  },
+  {
+    "text": "Please open the calculator",
+    "kind": "open_application",
+    "argument": "calculator"
+  },
+  {
+    "text": "Open the project folder",
+    "kind": "open_project"
+  },
+  {
+    "text": "Show my project folder",
+    "kind": "open_project"
+  },
+  {
+    "text": "Open the current workspace folder",
+    "kind": "open_project"
+  },
+  {
+    "text": "Open folder C:\\Users\\Alex\\Documents",
+    "kind": "open_folder",
+    "argument": "C:\\Users\\Alex\\Documents"
+  },
+  {
+    "text": "Open file README.md",
+    "kind": "open_file",
+    "argument": "README.md"
+  },
+  {
+    "text": "Open the file notes.txt",
+    "kind": "open_file",
+    "argument": "notes.txt"
+  },
+  {
+    "text": "Open https://example.com",
+    "kind": "open_website",
+    "argument": "https://example.com"
+  },
+  {
+    "text": "Visit example.org",
+    "kind": "open_website",
+    "argument": "example.org"
+  },
+  {
+    "text": "Open Windows Settings",
+    "kind": "open_settings"
+  },
+  {
+    "text": "Show Windows Settings",
+    "kind": "open_settings"
+  },
+  {
+    "text": "Find README.md in the project",
+    "kind": "search_project",
+    "argument": "README.md"
+  },
+  {
+    "text": "Search the project for architecture.md",
+    "kind": "search_project",
+    "argument": "architecture.md"
+  },
+  {
+    "text": "Find files named config",
+    "kind": "search_project",
+    "argument": "config"
+  },
+  {
+    "text": "Read my screen",
+    "kind": "read_screen"
+  },
+  {
+    "text": "What is on my screen",
+    "kind": "read_screen"
+  },
+  {
+    "text": "Remember that the UI uses a service layer",
+    "kind": "remember_fact"
+  },
+  {
+    "text": "Remember the project uses Rust",
+    "kind": "remember_fact"
+  },
+  {
+    "text": "Do not open Calculator",
+    "kind": "none"
+  },
+  {
+    "text": "Don't launch Notepad",
+    "kind": "none"
+  },
+  {
+    "text": "Never open Chrome",
+    "kind": "none"
+  },
+  {
+    "text": "I don't need Calculator",
+    "kind": "none"
+  },
+  {
+    "text": "What is the weather tomorrow",
+    "kind": "none"
+  },
+  {
+    "text": "Play some music",
+    "kind": "none"
+  },
+  {
+    "text": "Send a message to Alex",
+    "kind": "none"
+  },
+  {
+    "text": "Delete the project",
+    "kind": "none"
+  },
+  {
+    "text": "Pay the invoice",
+    "kind": "none"
+  },
+  {
+    "text": "What is two plus two",
+    "kind": "none"
+  },
+  {
+    "text": "Open something",
+    "kind": "none"
+  },
+  {
+    "text": "Open",
+    "kind": "none"
+  },
+  {
+    "text": "Thanks for your help",
+    "kind": "none"
+  },
+  {
+    "text": "Cancel opening Calculator",
+    "kind": "none"
+  },
+  {
+    "text": "Explain the architecture",
+    "kind": "none"
+  },
+  {
+    "text": "Close Notepad",
+    "kind": "close_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Don't close Notepad",
+    "kind": "none"
+  },
+  {
+    "text": "Quit Chrome",
+    "kind": "close_application",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Maximize Chrome",
+    "kind": "resize_window",
+    "argument": "maximize"
+  },
+  {
+    "text": "Minimize Notepad",
+    "kind": "resize_window",
+    "argument": "minimize"
+  },
+  {
+    "text": "Resize Notepad to 800 by 600",
+    "kind": "resize_window",
+    "argument": "800x600"
+  },
+  {
+    "text": "Resize window to 1280x720",
+    "kind": "resize_window",
+    "argument": "1280x720"
+  },
+  {
+    "text": "Could you open Calculator",
+    "kind": "open_application",
+    "argument": "Calculator"
+  },
+  {
+    "text": "Run Notepad",
+    "kind": "open_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Fire up Paint",
+    "kind": "open_application",
+    "argument": "Paint"
+  },
+  {
+    "text": "Open up Chrome",
+    "kind": "open_application",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Open my workspace",
+    "kind": "open_project"
+  },
+  {
+    "text": "Reveal the project directory",
+    "kind": "open_project"
+  },
+  {
+    "text": "Browse folder D:\\Projects",
+    "kind": "open_folder",
+    "argument": "D:\\Projects"
+  },
+  {
+    "text": "Show me folder C:\\Temp",
+    "kind": "open_folder",
+    "argument": "C:\\Temp"
+  },
+  {
+    "text": "View file Cargo.toml",
+    "kind": "open_file",
+    "argument": "Cargo.toml"
+  },
+  {
+    "text": "Show me the file main.rs",
+    "kind": "open_file",
+    "argument": "main.rs"
+  },
+  {
+    "text": "Go to https://rust-lang.org",
+    "kind": "open_website",
+    "argument": "https://rust-lang.org"
+  },
+  {
+    "text": "Navigate to docs.rs",
+    "kind": "open_website",
+    "argument": "docs.rs"
+  },
+  {
+    "text": "Launch Settings",
+    "kind": "open_settings"
+  },
+  {
+    "text": "Open system settings",
+    "kind": "open_settings"
+  },
+  {
+    "text": "Look for eval.rs in the project",
+    "kind": "search_project",
+    "argument": "eval.rs"
+  },
+  {
+    "text": "Locate main.rs in the workspace",
+    "kind": "search_project",
+    "argument": "main.rs"
+  },
+  {
+    "text": "Scan my screen",
+    "kind": "read_screen"
+  },
+  {
+    "text": "Tell me what is on the screen",
+    "kind": "read_screen"
+  },
+  {
+    "text": "Note that we use egui for the UI",
+    "kind": "remember_fact"
+  },
+  {
+    "text": "Keep in mind that tests run offline",
+    "kind": "remember_fact"
+  },
+  {
+    "text": "Scroll down",
+    "kind": "scroll_screen",
+    "argument": "down"
+  },
+  {
+    "text": "Scroll up",
+    "kind": "scroll_screen",
+    "argument": "up"
+  },
+  {
+    "text": "Scroll up a bit",
+    "kind": "scroll_screen",
+    "argument": "up"
+  },
+  {
+    "text": "Never mind",
+    "kind": "none"
+  },
+  {
+    "text": "How does Rust ownership work",
+    "kind": "none"
+  },
+  {
+    "text": "Don't open Settings",
+    "kind": "none"
+  },
+  {
+    "text": "Don't scroll down",
+    "kind": "none"
+  },
+  {
+    "text": "Um, can you uh open Calculator",
+    "kind": "open_application",
+    "argument": "Calculator"
+  },
+  {
+    "text": "Uh, open like Notepad, please.",
+    "kind": "open_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Okay so um scroll down",
+    "kind": "scroll_screen",
+    "argument": "down"
+  },
+  {
+    "text": "Well, uh, read my screen",
+    "kind": "read_screen"
+  },
+  {
+    "text": "Hey um open Chrome",
+    "kind": "open_application",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Uh open the project folder",
+    "kind": "open_project"
+  },
+  {
+    "text": "Click Send",
+    "kind": "click_element",
+    "argument": "Send"
+  },
+  {
+    "text": "Click the Cancel button",
+    "kind": "click_element",
+    "argument": "Cancel"
+  },
+  {
+    "text": "Don't click Send",
+    "kind": "none"
+  },
+  {
+    "text": "In the reply box, type hello world",
+    "kind": "type_text",
+    "argument": "hello world"
+  },
+  {
+    "text": "Type rust tutorial into the search box",
+    "kind": "type_text",
+    "argument": "rust tutorial"
+  }
+]

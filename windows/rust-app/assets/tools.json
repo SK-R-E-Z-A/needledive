@@ -1,0 +1,222 @@
+[
+  {
+    "name": "scroll_screen",
+    "description": "Scroll the window under the pointer up or down by a small fixed amount.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "direction": { "type": "string", "enum": ["up", "down"] }
+      },
+      "required": ["direction"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_application",
+    "description": "Open a named installed Windows application. Copy its name from the request.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "application": {
+          "type": "string",
+          "description": "Application name from the request"
+        }
+      },
+      "required": [
+        "application"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_project",
+    "description": "Open the selected project folder in File Explorer.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_folder",
+    "description": "Open a folder at the path supplied by the user.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Folder path from the request"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_file",
+    "description": "Open an existing file at the path supplied by the user.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "File path from the request"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_website",
+    "description": "Open a specific website in the default browser.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Website address supplied by the user"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "open_settings",
+    "description": "Open Windows Settings.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_project",
+    "description": "Find filenames in the selected project folder.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Filename or fragment to find"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read_screen",
+    "description": "Read the primary screen using OCR after a short countdown.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "close_application",
+    "description": "Request a graceful close for a running Windows application by name.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "application": {
+          "type": "string",
+          "description": "Running application name from the request"
+        }
+      },
+      "required": [
+        "application"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "resize_window",
+    "description": "Maximize, minimize, restore, or resize a running application window or the active window.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "description": "Optional running application name"
+        },
+        "action": {
+          "type": "string",
+          "description": "maximize, minimize, restore, or WIDTHxHEIGHT"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "click_element",
+    "description": "Click a named button, link, tab, or menu item in the active window using Windows UI Automation.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Visible name of the button or element"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "type_text",
+    "description": "Focus a named input box (or the currently focused box) and type text into it.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "description": "Optional name of the input, reply, message, or search box"
+        },
+        "text": {
+          "type": "string",
+          "description": "Exact text to type"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "remember_fact",
+    "description": "Remember a concise project architecture fact when explicitly requested.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "fact": {
+          "type": "string",
+          "description": "Fact to remember"
+        }
+      },
+      "required": [
+        "fact"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

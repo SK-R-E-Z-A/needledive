@@ -1,0 +1,42 @@
+# Downloaded models & weights (never commit)
+*.gguf
+*.cact
+*.onnx
+*.safetensors
+*.bin
+
+# Windows Rust app (build output, local cargo cache, runtime data & models)
+windows/rust-app/target/
+windows/rust-app/.cargo-home/
+windows/rust-app/data/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+
+# macOS / iOS / Xcode
+.DS_Store
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# IDE & temp files
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+*.log
