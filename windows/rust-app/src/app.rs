@@ -363,6 +363,8 @@ pub struct App {
     reminders: Vec<Reminder>,
     routine_queue: VecDeque<String>,
     routine_running: Option<String>,
+    /// Non-zero while a chained command's steps are executing; suppresses routine learning.
+    chain_depth: u8,
     dictating: bool,
     test_capture: Option<audio::Capture>,
     test_result: String,
@@ -469,6 +471,7 @@ impl App {
             reminders: Vec::new(),
             routine_queue: VecDeque::new(),
             routine_running: None,
+            chain_depth: 0,
             dictating: false,
             test_capture: None,
             test_result: String::new(),
@@ -745,6 +748,9 @@ impl App {
         self.status = "Continuous listening active · say “stop listening” to pause".into();
     }
     fn record_successful_routine(&mut self, p: &Proposal) {
+        if self.chain_depth > 0 {
+            return;
+        }
         if self.settings.learn_routines && !self.transcript.trim().is_empty() {
             if let Some(name) = p.routine_name() {
                 self.memory
@@ -1064,35 +1070,41 @@ impl App {
             }
         }
     }
+    /// Whether a proposal can run without confirmation in Smart mode.
+    fn auto_allowed(p: &Proposal) -> bool {
+        match p {
+            Proposal::Calculator
+            | Proposal::Notepad
+            | Proposal::Application(_)
+            | Proposal::Project
+            | Proposal::Folder(_)
+            | Proposal::File(_)
+            | Proposal::Website(_)
+            | Proposal::Settings
+            | Proposal::SettingsPage(_)
+            | Proposal::Search(_)
+            | Proposal::Screen
+            | Proposal::Scroll(_)
+            | Proposal::Focus(_)
+            | Proposal::Undo
+            | Proposal::Reopen(_)
+            | Proposal::Volume(_)
+            | Proposal::Media(_)
+            | Proposal::Copy
+            | Proposal::Paste
+            | Proposal::Remind { .. }
+            | Proposal::RunRoutine(_)
+            | Proposal::PlayMusic(_)
+            | Proposal::FillForm { .. }
+            | Proposal::ProfileUpdate { .. } => true,
+            Proposal::Chain(steps) => steps.iter().all(Self::auto_allowed),
+            _ => false,
+        }
+    }
     fn proposal(&mut self, action: Option<Proposal>) {
         match action {
             Some(p) if self.settings.autonomy == 2 => self.execute(p),
-            Some(
-                p @ (Proposal::Calculator
-                | Proposal::Notepad
-                | Proposal::Application(_)
-                | Proposal::Project
-                | Proposal::Folder(_)
-                | Proposal::File(_)
-                | Proposal::Website(_)
-                | Proposal::Settings
-                | Proposal::SettingsPage(_)
-                | Proposal::Search(_)
-                | Proposal::Screen
-                | Proposal::Scroll(_)
-                | Proposal::Focus(_)
-                | Proposal::Undo
-                | Proposal::Reopen(_)
-                | Proposal::Volume(_)
-                | Proposal::Media(_)
-                | Proposal::Copy
-                | Proposal::Paste
-                | Proposal::Remind { .. }
-                | Proposal::RunRoutine(_)
-                | Proposal::PlayMusic(_)
-                | Proposal::FillForm { .. }
-                | Proposal::ProfileUpdate { .. }),
-            ) if self.settings.autonomy == 1 => self.execute(p),
+            Some(p) if self.settings.autonomy == 1 && Self::auto_allowed(&p) => self.execute(p),
             Some(p) => {
                 if self.settings.sounds_enabled {
                     system::beep(system::Beep::Confirm);
@@ -1114,11 +1126,26 @@ impl App {
         self.status = result.unwrap_or_else(|e| e);
     }
     fn execute(&mut self, p: Proposal) {
+        if let Proposal::Chain(steps) = p {
+            self.chain_depth = self.chain_depth.saturating_add(1);
+            for (index, step) in steps.into_iter().enumerate() {
+                if index > 0 {
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+                self.execute(step);
+                if !self.history.last().is_some_and(|h| h.success) {
+                    break;
+                }
+            }
+            self.chain_depth = self.chain_depth.saturating_sub(1);
+            return;
+        }
         let mut succeeded = false;
         let snapshot = p.clone();
         self.push_history(Some(&p), String::new(), false);
         let history_index = self.history_index;
         match p {
+            Proposal::Chain(_) => unreachable!("chains are expanded before execution"),
             Proposal::Calculator | Proposal::Notepad => {
                 let exe = if matches!(p, Proposal::Calculator) {
                     "calc.exe"

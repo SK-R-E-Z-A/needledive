@@ -47,6 +47,8 @@ pub enum Proposal {
     PlayMusic(String),
     FillForm { overwrite: bool },
     ProfileUpdate { field: String, value: Option<String> },
+    /// Several commands spoken in one request, e.g. "type C and click enter".
+    Chain(Vec<Proposal>),
 }
 impl Proposal {
     pub fn kind(&self) -> &'static str {
@@ -79,6 +81,7 @@ impl Proposal {
             Self::PlayMusic(_) => "play_music",
             Self::FillForm { .. } => "fill_form",
             Self::ProfileUpdate { .. } => "update_profile",
+            Self::Chain(_) => "chain",
         }
     }
     pub fn argument(&self) -> Option<&str> {
@@ -163,6 +166,11 @@ impl Proposal {
                 field,
                 value: None,
             } => format!("Forget personal profile detail: {field}"),
+            Self::Chain(steps) => steps
+                .iter()
+                .map(Proposal::label)
+                .collect::<Vec<_>>()
+                .join("\n"),
         }
     }
     pub fn routine_name(&self) -> Option<String> {
@@ -336,6 +344,82 @@ fn mentioned(request: &str, value: &str) -> bool {
     let value = normalized(value);
     !value.is_empty() && request.contains(&format!(" {value} "))
 }
+/// Splits a request into separate commands at "and", "then", "and then" (or
+/// comma forms) when the part after the connector starts an action the router
+/// understands. Free-form names containing "and" ("play Simon and Garfunkel",
+/// "type rock and roll") stay in one piece because the text after the
+/// connector is not an action.
+pub(crate) fn split_command_chain(request: &str) -> Vec<String> {
+    const MAX_STEPS: usize = 8;
+    let text = request.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let words = chain_words(text);
+    for i in 1..words.len() {
+        let word = words[i].2;
+        let prev_is_and = i > 0 && words[i - 1].2.eq_ignore_ascii_case("and");
+        let next_is_then = words
+            .get(i + 1)
+            .is_some_and(|w| w.2.eq_ignore_ascii_case("then"));
+        let (sep_start, sep_end, consumed) =
+            if word.eq_ignore_ascii_case("and") && next_is_then {
+                (words[i].0, words[i + 1].1, 2)
+            } else if word.eq_ignore_ascii_case("then") && prev_is_and {
+                // Already handled together with the preceding "and".
+                continue;
+            } else if word.eq_ignore_ascii_case("and") || word.eq_ignore_ascii_case("then") {
+                (words[i].0, words[i].1, 1)
+            } else {
+                continue;
+            };
+        if i + consumed >= words.len() {
+            continue;
+        }
+        let left = text[..sep_start]
+            .trim_end()
+            .trim_end_matches(|c: char| matches!(c, ',' | ';' | ':'))
+            .trim_end();
+        let right = text[sep_end..].trim_start();
+        if left.is_empty() || right.is_empty() || route(left).is_none() {
+            continue;
+        }
+        let rest = split_command_chain(right);
+        if rest.is_empty() || route(&rest[0]).is_none() {
+            continue;
+        }
+        let mut parts = Vec::with_capacity(rest.len() + 1);
+        parts.push(left.to_owned());
+        parts.extend(rest);
+        if parts.len() <= MAX_STEPS && parts.iter().all(|p| route(p).is_some()) {
+            return parts;
+        }
+    }
+    vec![text.to_owned()]
+}
+
+/// Whitespace-separated words with byte offsets and punctuation-trimmed tokens.
+fn chain_words(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut words = Vec::new();
+    let mut start = None;
+    for (i, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(s) = start.take() {
+                words.push((s, i, &text[s..i]));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        words.push((s, text.len(), &text[s..]));
+    }
+    for word in words.iter_mut() {
+        word.2 = word.2.trim_matches(|c: char| !c.is_alphanumeric());
+    }
+    words
+}
+
 pub(crate) fn clean_command(request: &str) -> String {
     let is_hesitation = |word: &str| {
         let bare = word
@@ -1648,6 +1732,22 @@ impl Cactus {
             .into())
     }
     pub fn propose(&self, text: &str, context: &str) -> Result<Option<Proposal>, String> {
+        let parts = split_command_chain(text);
+        if parts.len() > 1 {
+            let mut steps = Vec::with_capacity(parts.len());
+            for part in &parts {
+                match self.propose_single(part, context)? {
+                    Some(p) => steps.push(p),
+                    // If a step cannot be resolved, fall back to treating the whole
+                    // request as one command (previous behaviour).
+                    None => return self.propose_single(text, context),
+                }
+            }
+            return Ok(Some(Proposal::Chain(steps)));
+        }
+        self.propose_single(text, context)
+    }
+    fn propose_single(&self, text: &str, context: &str) -> Result<Option<Proposal>, String> {
         let Some(kind) = route(text) else {
             return Ok(None);
         };
@@ -1902,6 +2002,57 @@ mod tests {
             matches!(literal_proposal("open_application", "Launch Spotify"), Some(Proposal::Application(s)) if s == "Spotify")
         );
         assert!(literal_proposal("open_application", "Open something").is_none());
+    }
+
+    #[test]
+    fn splits_chained_commands_and_keeps_names_intact() {
+        assert_eq!(
+            split_command_chain("Type C and click enter"),
+            vec!["Type C", "click enter"]
+        );
+        assert_eq!(
+            split_command_chain("Type C and then click enter"),
+            vec!["Type C", "click enter"]
+        );
+        assert_eq!(
+            split_command_chain("Type C, then click enter"),
+            vec!["Type C", "click enter"]
+        );
+        assert_eq!(
+            split_command_chain("Open Notepad then type hello world"),
+            vec!["Open Notepad", "type hello world"]
+        );
+        assert_eq!(
+            split_command_chain("Type rock and roll and click enter"),
+            vec!["Type rock and roll", "click enter"]
+        );
+        assert_eq!(
+            split_command_chain("Play Simon and Garfunkel"),
+            vec!["Play Simon and Garfunkel"]
+        );
+        assert_eq!(
+            split_command_chain("Type rock and roll"),
+            vec!["Type rock and roll"]
+        );
+        assert_eq!(
+            split_command_chain("Fill the form and overwrite existing fields"),
+            vec!["Fill the form and overwrite existing fields"]
+        );
+        let engine = defaults(Path::new("."));
+        let chain = engine
+            .propose("Type C and click enter", "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(chain.kind(), "chain");
+        assert!(matches!(&chain, Proposal::Chain(steps) if steps.len() == 2
+            && matches!(&steps[0], Proposal::TypeText { target: None, text } if text == "C")
+            && matches!(&steps[1], Proposal::PressKey(k) if k == "enter")));
+        assert_eq!(chain.label(), "Type into focused box: C\nPress Enter");
+        let single = engine
+            .propose("Type rock and roll", "")
+            .unwrap()
+            .unwrap();
+        assert!(matches!(single, Proposal::TypeText { target: None, text } if text == "rock and roll"));
     }
 
     #[test]

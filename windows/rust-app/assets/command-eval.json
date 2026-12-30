@@ -647,5 +647,47 @@
     "text": "Click on the red button",
     "kind": "click_element",
     "argument": "red"
+  },
+  {
+    "text": "Type C and click enter",
+    "kind": "chain",
+    "steps": [
+      { "kind": "type_text", "argument": "C" },
+      { "kind": "press_key", "argument": "enter" }
+    ]
+  },
+  {
+    "text": "Type C and then click enter",
+    "kind": "chain",
+    "steps": [
+      { "kind": "type_text", "argument": "C" },
+      { "kind": "press_key", "argument": "enter" }
+    ]
+  },
+  {
+    "text": "Open Notepad then type hello world",
+    "kind": "chain",
+    "steps": [
+      { "kind": "open_application", "argument": "Notepad" },
+      { "kind": "type_text", "argument": "hello world" }
+    ]
+  },
+  {
+    "text": "Play Simon and Garfunkel",
+    "kind": "play_music",
+    "argument": "Simon and Garfunkel"
+  },
+  {
+    "text": "Type rock and roll",
+    "kind": "type_text",
+    "argument": "rock and roll"
+  },
+  {
+    "text": "Type rock and roll and click enter",
+    "kind": "chain",
+    "steps": [
+      { "kind": "type_text", "argument": "rock and roll" },
+      { "kind": "press_key", "argument": "enter" }
+    ]
   }
 ]
