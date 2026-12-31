@@ -279,7 +279,12 @@ fn aliases(name: &str) -> Vec<String> {
     result
 }
 
+#[cfg(test)]
 fn voice_match(query: &str, names: &[String]) -> Option<String> {
+    voice_match_within(query, names, 2)
+}
+
+fn voice_match_within(query: &str, names: &[String], max: usize) -> Option<String> {
     let query = norm(query);
     if query.len() < 4 || query.len() > 60 || query == "browser" || query == "web browser" {
         return None;
@@ -297,7 +302,7 @@ fn voice_match(query: &str, names: &[String]) -> Option<String> {
         .collect();
     scores.sort_by_key(|(score, _)| *score);
     let (best, name) = scores.first()?;
-    if *best > 2
+    if *best > max
         || scores
             .iter()
             .skip(1)
@@ -336,6 +341,14 @@ fn normalize_misheard_close_verb(text: &str) -> Option<String> {
 }
 
 fn match_voice_window(query: &str, windows: &[RunningWindow]) -> Option<String> {
+    match_voice_window_within(query, windows, 2)
+}
+
+fn match_voice_window_within(
+    query: &str,
+    windows: &[RunningWindow],
+    max: usize,
+) -> Option<String> {
     let q = norm(query);
     if q.len() < 4 || q.len() > 60 {
         return None;
@@ -366,7 +379,7 @@ fn match_voice_window(query: &str, windows: &[RunningWindow]) -> Option<String> 
         .collect();
     fuzzy.sort_by_key(|(d, _, _)| *d);
     if let Some((best, name, hwnd)) = fuzzy.first().copied() {
-        if best <= 2
+        if best <= max
             && !fuzzy
                 .iter()
                 .skip(1)
@@ -420,9 +433,232 @@ fn correct_voice_close_with(text: &str, windows: &[RunningWindow]) -> Option<Str
     Some(format!("{verb_label} {matched}"))
 }
 
+/// Edit distance that counts an adjacent transposition ("cloes", "opne") as
+/// one edit, used only for recovering misheard command verbs.
+fn osa_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut dp = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in dp.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = best;
+        }
+    }
+    dp[a.len()][b.len()]
+}
+
+/// Canonical command verbs accepted when the leading word is misheard
+/// ("oppen", "opeen", "cloes", ...). Exact matches win; otherwise a unique
+/// verb within one edit (two for long verbs like maximize/minimize) is used.
+fn canonical_command_verb(word: &str) -> Option<&'static str> {
+    let w = norm(word);
+    if w.len() < 3 {
+        return None;
+    }
+    const VERBS: &[(&str, &str)] = &[
+        ("open", "open"),
+        ("launch", "open"),
+        ("start", "open"),
+        ("run", "open"),
+        ("fire", "open"),
+        ("close", "close"),
+        ("quit", "close"),
+        ("exit", "close"),
+        ("shut", "close"),
+        ("maximize", "maximize"),
+        ("maximise", "maximize"),
+        ("minimize", "minimize"),
+        ("minimise", "minimize"),
+        ("restore", "restore"),
+    ];
+    if let Some((_, canon)) = VERBS.iter().find(|(v, _)| *v == w) {
+        return Some(canon);
+    }
+    let mut best_distance = usize::MAX;
+    let mut best: Option<&'static str> = None;
+    let mut tie = false;
+    for (verb, canon) in VERBS {
+        let limit = if verb.len() >= 7 { 2 } else { 1 };
+        let d = osa_distance(&w, verb);
+        if d > limit || d > best_distance {
+            continue;
+        }
+        if d < best_distance {
+            best_distance = d;
+            best = Some(canon);
+            tie = false;
+        } else if best != Some(*canon) {
+            tie = true;
+        }
+    }
+    if tie {
+        None
+    } else {
+        best
+    }
+}
+
+fn split_voice_verb(text: &str) -> Option<(&'static str, &str)> {
+    let trimmed = text.trim();
+    let end = trimmed.find(char::is_whitespace)?;
+    let verb = canonical_command_verb(&trimmed[..end])?;
+    let rest = trimmed[end..].trim();
+    (!rest.is_empty()).then_some((verb, rest))
+}
+
+fn clean_target(raw: &str) -> &str {
+    let raw = raw.trim().trim_end_matches(['.', ',', '?', '!']);
+    let query = raw.strip_prefix("like ").unwrap_or(raw);
+    let query = query.strip_prefix("the ").unwrap_or(query);
+    query.strip_suffix(" please").unwrap_or(query)
+}
+
+fn app_name_candidates() -> Vec<String> {
+    let mut names = vec!["Notepad".to_owned(), "Calculator".to_owned()];
+    if let Ok(list) = apps() {
+        names.extend(list.iter().map(|a| a.name.clone()));
+    }
+    names
+}
+
+fn match_open_target_within(query: &str, names: &[String], max: usize) -> Option<String> {
+    if query.is_empty() || query.contains(['\\', '/', ':']) || norm(query).contains(" and ") {
+        return None;
+    }
+    voice_match_within(query, names, max)
+        .or_else(|| query.strip_prefix("it ").and_then(|q| voice_match_within(q, names, max)))
+}
+
+/// Recovers a misheard opening verb ("oppen notion", "opeen notion").
+fn voice_open_fuzzy(trimmed: &str, names: &[String]) -> Option<String> {
+    let first = trimmed.split_whitespace().next()?;
+    if ["open", "launch", "start", "bring", "run", "fire"]
+        .iter()
+        .any(|v| first.eq_ignore_ascii_case(v))
+    {
+        return None;
+    }
+    let (verb, rest) = split_voice_verb(trimmed)?;
+    if verb != "open" {
+        return None;
+    }
+    let query = clean_target(rest);
+    match_open_target_within(query, names, 2).map(|name| format!("Open {name}"))
+}
+
+/// Recovers a misheard window verb ("cloes Chrome", "maximise Notepad").
+fn voice_window_fuzzy(trimmed: &str, windows: &[RunningWindow]) -> Option<String> {
+    let first = trimmed.split_whitespace().next()?;
+    if ["close", "quit", "exit", "maximize", "minimize", "restore"]
+        .iter()
+        .any(|v| first.eq_ignore_ascii_case(v))
+    {
+        return None;
+    }
+    let (verb, rest) = split_voice_verb(trimmed)?;
+    let label = match verb {
+        "close" => "Close",
+        "maximize" => "Maximize",
+        "minimize" => "Minimize",
+        "restore" => "Restore",
+        _ => return None,
+    };
+    let query = clean_target(rest);
+    match_voice_window(query, windows).map(|name| format!("{label} {name}"))
+}
+
+/// True when two unrecognized transcripts look like variants of the same
+/// spoken request ("oppen notion" / "opeen notion").
+pub fn similar_transcripts(a: &str, b: &str) -> bool {
+    let a = norm(&crate::cactus::clean_command(a));
+    let b = norm(&crate::cactus::clean_command(b));
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let (long, short) = if a.len() >= b.len() { (&a, &b) } else { (&b, &a) };
+    if short.len() < 3 || long.len() > 80 {
+        return false;
+    }
+    let limit = (long.len() / 4).clamp(2, 5);
+    long.len() - short.len() <= limit && distance(&a, &b) <= limit
+}
+
+/// Resolves a cluster of similar unrecognized transcripts by majority vote:
+/// at least two variants must agree on the same fuzzy verb + app/window match
+/// (one edit more tolerant than single-shot correction).
+fn resolve_similar_commands_with(
+    texts: &[String],
+    names: &[String],
+    windows: &[RunningWindow],
+) -> Option<String> {
+    if texts.len() < 2 {
+        return None;
+    }
+    let mut votes: Vec<(String, usize)> = Vec::new();
+    for text in texts {
+        let trimmed = crate::cactus::clean_command(text);
+        let Some((verb, rest)) = split_voice_verb(&trimmed) else {
+            continue;
+        };
+        let query = clean_target(rest);
+        let command = match verb {
+            "open" => match_open_target_within(query, names, 3).map(|name| format!("Open {name}")),
+            other => {
+                let label = match other {
+                    "close" => "Close",
+                    "maximize" => "Maximize",
+                    "minimize" => "Minimize",
+                    "restore" => "Restore",
+                    _ => continue,
+                };
+                match_voice_window_within(query, windows, 3)
+                    .map(|name| format!("{label} {name}"))
+            }
+        };
+        if let Some(command) = command {
+            if let Some(entry) = votes.iter_mut().find(|(c, _)| norm(c) == norm(&command)) {
+                entry.1 += 1;
+            } else {
+                votes.push((command, 1));
+            }
+        }
+    }
+    votes.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let (best, count) = votes.first()?;
+    if *count < 2 || votes.get(1).is_some_and(|(_, c)| c == count) {
+        return None;
+    }
+    Some(best.clone())
+}
+
+/// Majority-vote interpretation for a cluster of similar unrecognized
+/// voice transcripts using the installed apps and open windows.
+pub fn resolve_similar_commands(texts: &[String]) -> Option<String> {
+    let names = app_name_candidates();
+    let windows = running_windows().unwrap_or_default();
+    resolve_similar_commands_with(texts, &names, &windows)
+}
+
 pub fn correct_voice_app(text: &str) -> String {
     let trimmed = crate::cactus::clean_command(text);
     let lower = trimmed.to_lowercase();
+    let mut names: Option<Vec<String>> = None;
     if let Some(open_prefix) = [
         "open up ",
         "open ",
@@ -436,29 +672,32 @@ pub fn correct_voice_app(text: &str) -> String {
     .find(|p| lower.starts_with(**p))
     {
         if let Some(raw) = trimmed.get(open_prefix.len()..) {
-            let raw = raw.trim().trim_end_matches(['.', ',', '?', '!']);
-            let query = raw.strip_prefix("like ").unwrap_or(raw);
-            let query = query.strip_prefix("the ").unwrap_or(query);
-            let query = query.strip_suffix(" please").unwrap_or(query);
-            if !query.contains(['\\', '/', ':']) && !norm(query).contains(" and ") {
-                let mut names = vec!["Notepad".to_owned(), "Calculator".to_owned()];
-                if let Ok(list) = apps() {
-                    names.extend(list.iter().map(|a| a.name.clone()));
+            let query = clean_target(raw);
+            let names = names.get_or_insert_with(app_name_candidates);
+            if let Some(name) = match_open_target_within(query, names, 2) {
+                if norm(query) != norm(&name) {
+                    return format!("Open {name}");
                 }
-                let matched = voice_match(query, &names).or_else(|| {
-                    query.strip_prefix("it ").and_then(|q| voice_match(q, &names))
-                });
-                if let Some(name) = matched {
-                    if norm(query) != norm(&name) {
-                        return format!("Open {name}");
-                    }
-                    return text.to_owned();
-                }
+                return text.to_owned();
             }
+        }
+    }
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    let misheard_open = !["open", "launch", "start", "bring", "run", "fire"]
+        .iter()
+        .any(|v| first.eq_ignore_ascii_case(v))
+        && split_voice_verb(&trimmed).is_some_and(|(verb, _)| verb == "open");
+    if misheard_open {
+        let names = names.get_or_insert_with(app_name_candidates);
+        if let Some(corrected) = voice_open_fuzzy(&trimmed, names) {
+            return corrected;
         }
     }
     if let Ok(windows) = running_windows() {
         if let Some(corrected) = correct_voice_close_with(text, &windows) {
+            return corrected;
+        }
+        if let Some(corrected) = voice_window_fuzzy(&trimmed, &windows) {
             return corrected;
         }
     }
@@ -1287,6 +1526,75 @@ mod tests {
         assert_eq!(voice_match("unrelated", &names), None);
         assert_eq!(
             voice_match("testa", &["testb".into(), "testc".into()]),
+            None
+        );
+    }
+    #[test]
+    fn recovers_misheard_command_verbs_and_app_names() {
+        assert_eq!(canonical_command_verb("oppen"), Some("open"));
+        assert_eq!(canonical_command_verb("opeen"), Some("open"));
+        assert_eq!(canonical_command_verb("ope"), Some("open"));
+        assert_eq!(canonical_command_verb("open"), Some("open"));
+        assert_eq!(canonical_command_verb("cloes"), Some("close"));
+        assert_eq!(canonical_command_verb("maximise"), Some("maximize"));
+        assert_eq!(canonical_command_verb("notion"), None);
+        assert_eq!(canonical_command_verb("the"), None);
+        let names = vec![
+            "Notion".to_owned(),
+            "Notepad".to_owned(),
+            "Calculator".to_owned(),
+        ];
+        assert_eq!(
+            voice_open_fuzzy("oppen notion", &names).as_deref(),
+            Some("Open Notion")
+        );
+        assert_eq!(
+            voice_open_fuzzy("opeen notion", &names).as_deref(),
+            Some("Open Notion")
+        );
+        assert_eq!(
+            voice_open_fuzzy("oppen nosion please", &names).as_deref(),
+            Some("Open Notion")
+        );
+        assert_eq!(voice_open_fuzzy("oppen something", &names), None);
+        assert_eq!(voice_open_fuzzy("open notion", &names), None);
+        assert!(similar_transcripts("oppen notion", "opeen notion"));
+        assert!(similar_transcripts("oppen notion", "oppen notion"));
+        assert!(!similar_transcripts("oppen notion", "play Shape of You"));
+        assert!(!similar_transcripts("", "oppen notion"));
+    }
+    #[test]
+    fn resolves_repeated_similar_transcripts_by_vote() {
+        let names = vec![
+            "Notion".to_owned(),
+            "Notepad".to_owned(),
+            "Calculator".to_owned(),
+        ];
+        let windows = vec![RunningWindow {
+            id: 1,
+            process_name: "notion".into(),
+            main_window_title: "Notes - Notion".into(),
+            hwnd: 100,
+        }];
+        assert_eq!(
+            resolve_similar_commands_with(
+                &["ope noshen".into(), "oppen noshin".into()],
+                &names,
+                &windows,
+            )
+            .as_deref(),
+            Some("Open Notion")
+        );
+        assert_eq!(
+            resolve_similar_commands_with(&["ope noshen".into()], &names, &windows),
+            None
+        );
+        assert_eq!(
+            resolve_similar_commands_with(
+                &["oppen notion".into(), "open notepad".into()],
+                &names,
+                &windows,
+            ),
             None
         );
     }

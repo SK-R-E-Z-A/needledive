@@ -465,6 +465,60 @@ impl Learning {
         (changed, created)
     }
 
+    /// Learns word-level corrections from a voice-app fix such as a misheard
+    /// command verb or app name ("oppen nosion" → "Open Notion"). Unlike
+    /// `learn_pair`, the leading command verb is compared too, so recurring
+    /// mishearings of "open"/"close" and app names are remembered gradually.
+    pub fn learn_voice_fix(&mut self, heard: &str, intended: &str) -> (bool, Vec<(String, String)>) {
+        if !self.enabled {
+            return (false, Vec::new());
+        }
+        let heard = crate::cactus::clean_command(heard);
+        if normalize_phrase(&heard) == normalize_phrase(intended) {
+            return (false, Vec::new());
+        }
+        let h = tokens(&heard);
+        let i = tokens(intended);
+        if h.is_empty() || i.is_empty() {
+            return (false, Vec::new());
+        }
+        let now = crate::memory::now();
+        let mut changed = false;
+        let mut created = Vec::new();
+        if h.len() == i.len() {
+            for (a, b) in h.iter().zip(i.iter()) {
+                if a.key == b.key || same_token(&a.key, &b.key) {
+                    continue;
+                }
+                let value = &intended[b.start..b.end];
+                let Some((key, value)) = clean_pair(&a.key, value) else {
+                    continue;
+                };
+                let (changed_now, created_now) =
+                    self.upsert_correction(key.clone(), value.clone(), now);
+                changed |= changed_now;
+                if created_now {
+                    created.push((key, value));
+                }
+            }
+        } else if h.len() <= MAX_PHRASE_WORDS && i.len() <= MAX_PHRASE_WORDS {
+            let removed = h
+                .iter()
+                .map(|t| t.key.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some((key, value)) = clean_pair(&removed, intended) {
+                let (changed_now, created_now) =
+                    self.upsert_correction(key.clone(), value.clone(), now);
+                changed |= changed_now;
+                if created_now {
+                    created.push((key, value));
+                }
+            }
+        }
+        (changed, created)
+    }
+
     /// Adds a correction directly (Settings → Teach correction).
     pub fn add_explicit(&mut self, heard: &str, intended: &str) -> bool {
         let key = normalize_phrase(heard);
@@ -737,6 +791,44 @@ mod tests {
         assert!(a.corrections.iter().any(|c| c.heard == "notbook"));
         assert!(a.vocabulary.contains_key("notebook"));
         assert_eq!(a.apply("open notbook"), "open Notebook");
+    }
+
+    #[test]
+    fn learns_word_level_voice_fixes_including_command_verbs() {
+        let mut learning = Learning::default();
+        let (changed, created) = learning.learn_voice_fix("oppen nosion", "Open Notion");
+        assert!(changed);
+        assert_eq!(created.len(), 2);
+        assert_eq!(learning.apply("oppen nosion"), "Open Notion");
+        // Repeating the same mishearing only bumps the existing counts.
+        let (changed, created) = learning.learn_voice_fix("oppen nosion", "Open Notion");
+        assert!(changed);
+        assert!(created.is_empty());
+        assert_eq!(
+            learning
+                .corrections
+                .iter()
+                .find(|c| c.heard == "oppen")
+                .map(|c| c.count),
+            Some(2)
+        );
+        // Different word counts fall back to a whole-phrase correction.
+        let mut phrase = Learning::default();
+        let (changed, created) = phrase.learn_voice_fix("ope the notion", "Open Notion");
+        assert!(changed);
+        assert_eq!(created.len(), 1);
+        assert_eq!(phrase.apply("ope the notion"), "Open Notion");
+        // Case or punctuation-only differences are not learned.
+        let mut quiet = Learning::default();
+        assert_eq!(
+            quiet.learn_voice_fix("open notion", "Open notion"),
+            (false, Vec::new())
+        );
+        quiet.enabled = false;
+        assert_eq!(
+            quiet.learn_voice_fix("oppen nosion", "Open Notion"),
+            (false, Vec::new())
+        );
     }
 
     #[test]

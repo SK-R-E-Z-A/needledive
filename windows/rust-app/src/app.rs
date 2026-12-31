@@ -331,6 +331,7 @@ pub struct App {
     wake_busy: bool,
     wake_queue: VecDeque<tempfile::NamedTempFile>,
     awaiting_command: bool,
+    recent_missed: Vec<(String, Instant)>,
     busy: bool,
     model_busy: bool,
     vlm_setup_busy: bool,
@@ -439,6 +440,7 @@ impl App {
             wake_busy: false,
             wake_queue: VecDeque::new(),
             awaiting_command: false,
+            recent_missed: Vec::new(),
             busy: false,
             model_busy: true,
             vlm_setup_busy: false,
@@ -689,6 +691,55 @@ impl App {
             Some(format!("Learned {note}"))
         }
     }
+    /// Learns word-level corrections from a voice-app fix (misheard verb or
+    /// app/window name) and reports newly learned pairs.
+    fn learn_voice_fix(&mut self, heard: &str, intended: &str) -> Option<String> {
+        if heard.trim().is_empty() || intended.trim().is_empty() {
+            return None;
+        }
+        let (changed, created) = self.learning.learn_voice_fix(heard, intended);
+        if changed {
+            self.save_learning();
+        }
+        if created.is_empty() {
+            None
+        } else {
+            let note = created
+                .iter()
+                .take(2)
+                .map(|(h, i)| format!("“{h}” as “{i}”"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!("Learned {note}"))
+        }
+    }
+    /// Clusters similar unrecognized transcripts (within two minutes) and
+    /// accepts a majority-vote fuzzy command once at least two variants agree.
+    fn retry_from_similar_misses(&mut self, text: &str) -> Option<String> {
+        let now = Instant::now();
+        self.recent_missed
+            .retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(120));
+        let mut cluster: Vec<String> = self
+            .recent_missed
+            .iter()
+            .filter(|(t, _)| actions::similar_transcripts(t, text))
+            .map(|(t, _)| t.clone())
+            .collect();
+        if !cluster.is_empty() {
+            cluster.push(text.to_owned());
+            if let Some(command) = actions::resolve_similar_commands(&cluster) {
+                self.recent_missed.clear();
+                return Some(command);
+            }
+        }
+        if !self.recent_missed.iter().any(|(t, _)| t == text) {
+            self.recent_missed.push((text.to_owned(), now));
+        }
+        while self.recent_missed.len() > 6 {
+            self.recent_missed.remove(0);
+        }
+        None
+    }
     /// Reinforces vocabulary from a successful command (voice or typed).
     fn observe_usage(&mut self, p: &Proposal) {
         if !self.learning.enabled || self.transcript.trim().is_empty() {
@@ -782,7 +833,13 @@ impl App {
     fn handle_wake_command(&mut self, heard: String, rest: String) {
         let learned = self.learning.apply(&rest);
         let corrected = actions::correct_voice_app(&learned);
-        self.learn_from_correction(&rest, &corrected);
+        let notes: Vec<String> = [
+            self.learn_from_correction(&rest, &corrected),
+            self.learn_voice_fix(&rest, &corrected),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let cleaned = cactus::clean_command(&corrected)
             .trim_end_matches(['.', ',', '?', '!'])
             .to_lowercase();
@@ -799,6 +856,9 @@ impl App {
         self.transcript = corrected.clone();
         self.interpret(corrected);
         self.heard = heard;
+        if !notes.is_empty() {
+            self.status = format!("{} · {}", self.status, notes.join(" · "));
+        }
     }
     fn record_successful_routine(&mut self, p: &Proposal) {
         if self.chain_depth > 0 {
@@ -1073,7 +1133,10 @@ impl App {
                 Event::Voice(Ok((heard, text, action))) => {
                     self.heard = heard.clone();
                     self.transcript = text.clone();
-                    let learned_note = self.learn_from_correction(&heard, &text);
+                    let mut notes: Vec<String> = self
+                        .learn_from_correction(&heard, &text)
+                        .into_iter()
+                        .collect();
                     let cleaned = cactus::clean_command(&text)
                         .trim_end_matches(['.', ',', '?', '!'])
                         .to_lowercase();
@@ -1099,13 +1162,52 @@ impl App {
                         self.capture = None;
                         self.status = "Continuous listening paused".into();
                     } else {
-                        self.proposal(action);
+                        notes.extend(self.learn_voice_fix(&heard, &text));
+                        if action.is_some() {
+                            self.recent_missed.clear();
+                            self.proposal(action);
+                        } else {
+                            let mut retried = false;
+                            if !text.trim().is_empty() {
+                                if let Some(command) = self.retry_from_similar_misses(&text) {
+                                    notes.extend(self.learn_voice_fix(&text, &command));
+                                    self.transcript = command.clone();
+                                    self.interpret(command);
+                                    retried = true;
+                                }
+                            }
+                            if !retried {
+                                self.proposal(None);
+                            }
+                        }
                     }
-                    if let Some(note) = learned_note {
-                        self.status = format!("{} · {note}", self.status);
+                    if !notes.is_empty() {
+                        self.status = format!("{} · {}", self.status, notes.join(" · "));
                     }
                 }
-                Event::Text(Ok(action)) => self.proposal(action),
+                Event::Text(Ok(action)) => {
+                    if action.is_some() {
+                        self.recent_missed.clear();
+                        self.proposal(action);
+                    } else {
+                        let text = self.transcript.clone();
+                        let mut retried = false;
+                        if !text.trim().is_empty() {
+                            if let Some(command) = self.retry_from_similar_misses(&text) {
+                                let note = self.learn_voice_fix(&text, &command);
+                                self.transcript = command.clone();
+                                self.interpret(command);
+                                retried = true;
+                                if let Some(note) = note {
+                                    self.status = format!("{} · {note}", self.status);
+                                }
+                            }
+                        }
+                        if !retried {
+                            self.proposal(None);
+                        }
+                    }
+                }
                 Event::Voice(Err(e)) | Event::Text(Err(e)) | Event::Screen(Err(e)) => {
                     self.dictating = false;
                     self.status = e
