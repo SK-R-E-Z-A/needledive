@@ -329,6 +329,8 @@ pub struct App {
     continuous_active: bool,
     wake_capture: Option<audio::Capture>,
     wake_busy: bool,
+    wake_queue: VecDeque<tempfile::NamedTempFile>,
+    awaiting_command: bool,
     busy: bool,
     model_busy: bool,
     vlm_setup_busy: bool,
@@ -435,6 +437,8 @@ impl App {
             continuous_active: false,
             wake_capture: None,
             wake_busy: false,
+            wake_queue: VecDeque::new(),
+            awaiting_command: false,
             busy: false,
             model_busy: true,
             vlm_setup_busy: false,
@@ -728,6 +732,8 @@ impl App {
             return;
         }
         self.wake_active = true;
+        self.awaiting_command = false;
+        self.wake_queue.clear();
         self.status = format!(
             "Wake-word listening for “{}”",
             self.settings.wake_word.trim()
@@ -737,15 +743,62 @@ impl App {
         self.wake_active = false;
         self.continuous_active = false;
         self.wake_capture = None;
+        self.awaiting_command = false;
+        self.wake_queue.clear();
         self.status = "Listening stopped".into();
     }
     fn start_continuous_listening(&mut self) {
         if !self.settings.continuous_listening {
             self.settings.continuous_listening = true;
         }
-        self.wake_capture = None;
+        if self.wake_active {
+            self.awaiting_command = true;
+        } else {
+            self.wake_capture = None;
+        }
         self.continuous_active = true;
         self.status = "Continuous listening active · say “stop listening” to pause".into();
+    }
+    fn spawn_wake_transcription(&mut self, wav: tempfile::NamedTempFile) {
+        let tx = self.tx.clone();
+        let cactus = self.cactus();
+        let keywords = self.learn_keywords();
+        let language = self.settings.speech_language.clone();
+        self.wake_busy = true;
+        std::thread::spawn(move || {
+            let res = cactus.transcribe(wav.path(), &keywords, &language);
+            drop(wav);
+            let _ = tx.send(Event::Wake(res));
+        });
+    }
+    fn dispatch_wake_queue(&mut self) {
+        if !self.wake_active || self.wake_busy || self.busy || self.pending.is_some() {
+            return;
+        }
+        if let Some(wav) = self.wake_queue.pop_front() {
+            self.spawn_wake_transcription(wav);
+        }
+    }
+    fn handle_wake_command(&mut self, heard: String, rest: String) {
+        let learned = self.learning.apply(&rest);
+        let corrected = actions::correct_voice_app(&learned);
+        self.learn_from_correction(&rest, &corrected);
+        let cleaned = cactus::clean_command(&corrected)
+            .trim_end_matches(['.', ',', '?', '!'])
+            .to_lowercase();
+        if self.continuous_active && matches!(cleaned.as_str(), "stop listening" | "go to sleep") {
+            self.continuous_active = false;
+            self.awaiting_command = false;
+            self.wake_queue.clear();
+            if !self.wake_active {
+                self.wake_capture = None;
+            }
+            self.status = "Continuous listening paused".into();
+            return;
+        }
+        self.transcript = corrected.clone();
+        self.interpret(corrected);
+        self.heard = heard;
     }
     fn record_successful_routine(&mut self, p: &Proposal) {
         if self.chain_depth > 0 {
@@ -972,28 +1025,44 @@ impl App {
                                     None
                                 }
                             });
-                        if let Some(rest) = matched {
-                            if self.settings.continuous_listening {
-                                self.continuous_active = true;
+                        if self.awaiting_command {
+                            self.awaiting_command =
+                                self.continuous_active && self.wake_active;
+                            if !heard.trim().is_empty() {
+                                self.handle_wake_command(heard.clone(), heard);
                             }
+                            if !self.continuous_active {
+                                self.awaiting_command = false;
+                                self.wake_queue.clear();
+                            }
+                        } else if let Some(rest) = matched {
+                            self.awaiting_command =
+                                self.continuous_active && self.wake_active;
                             if rest.is_empty() {
                                 self.heard = heard;
                                 self.status = "Wake word heard · speak your command".into();
-                                self.listen();
+                                if self.settings.sounds_enabled {
+                                    system::beep(system::Beep::Start);
+                                }
+                                self.awaiting_command = true;
                             } else {
-                                let original_heard = heard;
-                                let learned = self.learning.apply(&rest);
-                                let corrected = actions::correct_voice_app(&learned);
-                                self.learn_from_correction(&rest, &corrected);
-                                self.transcript = corrected.clone();
-                                self.interpret(corrected);
-                                self.heard = original_heard;
+                                self.handle_wake_command(heard.clone(), rest);
+                                self.awaiting_command =
+                                    self.continuous_active && self.wake_active;
+                                if !self.continuous_active {
+                                    self.wake_queue.clear();
+                                }
                             }
+                        }
+                        if self.wake_active {
+                            self.dispatch_wake_queue();
                         }
                     }
                     Ok(_) => {}
                     Err(e) => {
                         self.wake_active = false;
+                        self.awaiting_command = false;
+                        self.wake_queue.clear();
                         self.status = format!("Wake listening stopped: {e}");
                     }
                 }
@@ -3247,6 +3316,7 @@ impl eframe::App for App {
             self.listen();
         }
         if self.continuous_active
+            && !self.wake_active
             && !self.busy
             && !self.wake_busy
             && self.capture.is_none()
@@ -3257,7 +3327,6 @@ impl eframe::App for App {
             self.listen();
         } else if self.wake_active
             && !self.busy
-            && !self.wake_busy
             && self.capture.is_none()
             && self.pending.is_none()
         {
@@ -3267,7 +3336,10 @@ impl eframe::App for App {
                     threshold: self.settings.endpoint_threshold.clamp(0.002, 0.1),
                     silence_ms: self.settings.endpoint_silence_ms.clamp(500, 1100),
                 };
-                match audio::start_with_config(wake_cfg) {
+                match audio::start_with_config_device(
+                    wake_cfg,
+                    Some(&self.settings.input_device),
+                ) {
                     Ok(c) => self.wake_capture = Some(c),
                     Err(e) => {
                         self.wake_active = false;
@@ -3279,26 +3351,39 @@ impl eframe::App for App {
                 .wake_capture
                 .as_mut()
                 .is_some_and(|c| c.speech_finished());
-            let wake_too_long = self.wake_capture.as_ref().is_some_and(|c| c.seconds() >= 10.0);
+            let wake_limit = if self.awaiting_command || self.continuous_active {
+                30.0
+            } else {
+                10.0
+            };
+            let wake_too_long = self
+                .wake_capture
+                .as_ref()
+                .is_some_and(|c| c.seconds() >= wake_limit);
             if wake_ended || wake_too_long {
-                if self.wake_capture.as_ref().is_some_and(|c| !c.heard_speech()) {
-                    self.wake_capture = None;
-                } else if let Some(capture) = self.wake_capture.take() {
-                    match capture.finish() {
+                let clipped = if let Some(capture) = self.wake_capture.as_mut() {
+                    if !capture.heard_speech() {
+                        // Quiet stretch: keep the stream running and reset the clip.
+                        let _ = capture.take_clip();
+                        None
+                    } else {
+                        Some(capture.take_clip())
+                    }
+                } else {
+                    None
+                };
+                if let Some(result) = clipped {
+                    match result {
                         Ok(wav) => {
-                            let tx = self.tx.clone();
-                            let cactus = self.cactus();
-                            let keywords = self.learn_keywords();
-                            let language = self.settings.speech_language.clone();
-                            self.wake_busy = true;
-                            std::thread::spawn(move || {
-                                let res = cactus.transcribe(wav.path(), &keywords, &language);
-                                drop(wav);
-                                let _ = tx.send(Event::Wake(res));
-                            });
+                            if self.wake_queue.len() >= 4 {
+                                self.wake_queue.pop_front();
+                            }
+                            self.wake_queue.push_back(wav);
+                            self.dispatch_wake_queue();
                         }
                         Err(e) => {
                             self.wake_active = false;
+                            self.wake_capture = None;
                             self.status = format!("Wake listening stopped: {e}");
                         }
                     }
@@ -3306,6 +3391,9 @@ impl eframe::App for App {
             }
         } else if self.wake_capture.is_some() {
             self.wake_capture = None;
+        }
+        if self.wake_active {
+            self.dispatch_wake_queue();
         }
         if self.wake_busy {
             ctx.request_repaint_after(Duration::from_millis(100));

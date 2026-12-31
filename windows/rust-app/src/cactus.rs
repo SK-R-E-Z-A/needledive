@@ -447,6 +447,31 @@ pub(crate) fn clean_command(request: &str) -> String {
             "can you",
             "could you",
             "would you",
+            "would you mind",
+            "will you",
+            "can i",
+            "could i",
+            "may i",
+            "i would like you to",
+            "i would like to",
+            "i'd like you to",
+            "i'd like to",
+            "id like to",
+            "i want you to",
+            "i want to",
+            "i need to",
+            "i wanna",
+            "let me",
+            "let us",
+            "let's",
+            "lets",
+            "go ahead and",
+            "do me a favor and",
+            "kindly",
+            "needledive",
+            "needle dive",
+            "jarvis",
+            "jarvik",
             "hey",
             "okay",
             "ok",
@@ -475,17 +500,73 @@ pub(crate) fn clean_command(request: &str) -> String {
             break;
         }
     }
-    text.to_owned()
+    let mut owned = text.to_owned();
+    loop {
+        let next = {
+            let trimmed = owned.trim_end_matches(|c: char| {
+                matches!(c, '.' | ',' | '?' | '!' | ';' | ':') || c.is_whitespace()
+            });
+            let mut found = None;
+            for suffix in [
+                "right now",
+                "thank you",
+                "for me",
+                "please",
+                "thanks",
+                "will you",
+                "as well",
+                "okay",
+                "now",
+                "ok",
+            ] {
+                let Some(cut) = trimmed.len().checked_sub(suffix.len()) else {
+                    continue;
+                };
+                if cut == 0
+                    || !trimmed.is_char_boundary(cut)
+                    || !trimmed[cut..].eq_ignore_ascii_case(suffix)
+                {
+                    continue;
+                }
+                let head = &trimmed[..cut];
+                if !head.ends_with(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':')
+                }) {
+                    continue;
+                }
+                let rest = head
+                    .trim_end_matches(|c: char| {
+                        c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':')
+                    })
+                    .trim();
+                if !rest.is_empty() {
+                    found = Some(rest.to_owned());
+                    break;
+                }
+            }
+            found
+        };
+        match next {
+            Some(next) => owned = next,
+            None => break,
+        }
+    }
+    owned
 }
 fn route(request: &str) -> Option<&'static str> {
     let cleaned = clean_command(request);
     let n = normalized(&cleaned);
     let starts = |s: &str| n == s || n.starts_with(&format!("{s} "));
     let has = |s: &str| mentioned(request, s);
+    let dont_forget = starts("don t forget")
+        || starts("do not forget")
+        || starts("dont forget")
+        || starts("never forget");
     if starts("cancel")
-        || ["do not", "don t", "never", "not open"]
-            .iter()
-            .any(|s| has(s))
+        || (!dont_forget
+            && ["do not", "don t", "never", "not open"]
+                .iter()
+                .any(|s| has(s)))
     {
         return None;
     }
@@ -497,13 +578,29 @@ fn route(request: &str) -> Option<&'static str> {
     if parse_profile_update(&cleaned).is_some() {
         return Some("update_profile");
     }
-    if starts("remember") || starts("note that") || starts("keep in mind") {
+    if starts("remember")
+        || starts("note that")
+        || starts("keep in mind")
+        || starts("make a note")
+        || starts("save this")
+        || starts("note this")
+        || dont_forget
+    {
         return Some("remember_fact");
     }
-    if starts("undo") {
+    if starts("undo") || starts("revert") || starts("take that back") || starts("take back that") {
         return Some("undo_action");
     }
-    if starts("reopen") || starts("re-open") || starts("open again") {
+    if starts("reopen")
+        || starts("re-open")
+        || starts("open again")
+        || (starts("open") && has("again"))
+        || (starts("restart")
+            && !has("computer")
+            && !has("pc")
+            && !has("system")
+            && !has("windows"))
+    {
         return Some("reopen_application");
     }
     if starts("remind")
@@ -540,12 +637,29 @@ fn route(request: &str) -> Option<&'static str> {
         || starts("turn up the volume")
         || starts("turn down the volume")
         || starts("turn the volume")
+        || starts("turn the sound")
+        || starts("turn it up")
+        || starts("turn it down")
+        || starts("turn up")
+        || starts("turn down")
+        || starts("make it louder")
+        || starts("make it quieter")
+        || starts("make it softer")
         || starts("increase the volume")
         || starts("decrease the volume")
         || starts("raise the volume")
         || starts("lower the volume")
+        || starts("pump up")
+        || starts("pump down")
+        || starts("bump up")
+        || starts("bump down")
+        || starts("crank up")
+        || starts("crank down")
+        || starts("sound up")
+        || starts("sound down")
         || starts("louder")
         || starts("quieter")
+        || starts("softer")
     {
         return Some("volume_control");
     }
@@ -558,12 +672,29 @@ fn route(request: &str) -> Option<&'static str> {
         || starts("skip")
         || starts("next track")
         || starts("next song")
+        || starts("next video")
+        || starts("next one")
         || starts("previous track")
         || starts("previous song")
-        || starts("go back a track")
+        || starts("previous video")
+        || starts("previous one")
+        || starts("prev track")
+        || starts("prev song")
+        || starts("prev video")
+        || starts("go back a")
+        || starts("go to next")
+        || starts("go to previous")
+        || starts("move to next")
+        || starts("move to previous")
+        || starts("move to the next")
+        || starts("move to the previous")
+        || starts("skip this")
+        || starts("fast forward")
+        || starts("rewind")
         || starts("stop music")
         || starts("stop playback")
         || starts("stop the music")
+        || starts("stop this")
     {
         return Some("media_control");
     }
@@ -582,10 +713,15 @@ fn route(request: &str) -> Option<&'static str> {
     {
         return Some("paste_clipboard");
     }
-    if starts("switch to")
+    if starts("switch over to")
+        || starts("switch to")
         || starts("focus")
         || starts("activate")
-        || (starts("bring") && (has("to front") || has("to the front")))
+        || starts("jump to")
+        || starts("go back to")
+        || starts("return to")
+        || starts("change to")
+        || (starts("bring") && (has("front") || has("to front") || has("to the front")))
     {
         return Some("focus_window");
     }
@@ -601,10 +737,39 @@ fn route(request: &str) -> Option<&'static str> {
     {
         return Some("resize_window");
     }
-    if (starts("scroll up") || starts("scroll down")) && !mentioned(request, "and") {
+    if (starts("scroll")
+        || starts("page up")
+        || starts("page down")
+        || starts("move down the page")
+        || starts("move up the page")
+        || starts("move down the screen")
+        || starts("move up the screen"))
+        && (has("up")
+            || has("down")
+            || has("top")
+            || has("bottom")
+            || has("higher")
+            || has("lower"))
+        && !mentioned(request, "and")
+    {
         return Some("scroll_screen");
     }
-    if (starts("close") || starts("quit") || starts("exit")) && !mentioned(request, "and") {
+    let close_verb = starts("close")
+        || starts("close down")
+        || starts("quit")
+        || starts("exit")
+        || starts("shut down")
+        || starts("shut")
+        || starts("terminate")
+        || starts("kill");
+    let shut_pc = (starts("shut down") || starts("shut"))
+        && (has("computer")
+            || has("pc")
+            || has("system")
+            || has("windows")
+            || has("laptop")
+            || has("machine"));
+    if close_verb && !shut_pc && !mentioned(request, "and") {
         return Some("close_application");
     }
     if (starts("maximize")
@@ -615,31 +780,52 @@ fn route(request: &str) -> Option<&'static str> {
     {
         return Some("resize_window");
     }
-    if (starts("click") || starts("press") || starts("tap") || starts("hit"))
+    if (starts("click")
+        || starts("press")
+        || starts("tap")
+        || starts("hit")
+        || ((starts("select") || starts("choose") || starts("pick"))
+            && (has("option")
+                || has("choice")
+                || has("answer")
+                || has("button")
+                || has("tab")
+                || has("link")
+                || has("item")
+                || has("menu")
+                || has("box")
+                || has("checkbox")
+                || has("radio"))))
         && !mentioned(request, "and")
     {
         // "click on C" / "click the C option" names a visible quiz or form
         // option; "click A" / "click C" / "click on the C key" stays a key press.
+        let option_tail = |rest: &str| -> bool {
+            let mut single = 0usize;
+            let mut words = 0usize;
+            for word in rest.split_whitespace() {
+                words += 1;
+                if word.chars().count() == 1 && word.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    single += 1;
+                } else if !matches!(
+                    word,
+                    "the" | "option" | "options" | "choice" | "choices" | "answer"
+                        | "button" | "buttons" | "please"
+                ) {
+                    return false;
+                }
+            }
+            words > 0 && single == 1 && !has("key")
+        };
         let option_click = n
             .strip_prefix("click on ")
             .or_else(|| n.strip_prefix("click the "))
-            .is_some_and(|rest| {
-                let mut single = 0usize;
-                let mut words = 0usize;
-                for word in rest.split_whitespace() {
-                    words += 1;
-                    if word.chars().count() == 1 && word.chars().all(|c| c.is_ascii_alphanumeric()) {
-                        single += 1;
-                    } else if !matches!(
-                        word,
-                        "the" | "option" | "options" | "choice" | "choices" | "answer"
-                            | "button" | "buttons" | "please"
-                    ) {
-                        return false;
-                    }
-                }
-                words > 0 && single == 1 && !has("key")
-            });
+            .is_some_and(option_tail)
+            || n.strip_prefix("select ")
+                .or_else(|| n.strip_prefix("choose "))
+                .or_else(|| n.strip_prefix("pick "))
+                .map(|rest| rest.strip_prefix("the ").unwrap_or(rest))
+                .is_some_and(option_tail);
         if option_click {
             return Some("click_element");
         }
@@ -651,21 +837,45 @@ fn route(request: &str) -> Option<&'static str> {
         }
         return Some("click_element");
     }
-    if (starts("type") || starts("in the") || starts("in "))
-        && (starts("type") || has("type") || has("write"))
+    let type_verb = starts("type")
+        || starts("write")
+        || (starts("enter") && n != "enter")
+        || (starts("put")
+            && (has("box")
+                || has("field")
+                || has("input")
+                || has("search")
+                || has("bar")));
+    if (type_verb || starts("in the") || starts("in "))
+        && (type_verb || has("type") || has("write") || has("enter"))
     {
         return Some("type_text");
     }
     if (starts("search") || starts("find") || starts("look for") || starts("locate"))
-        && (has("project") || has("workspace") || has("files"))
+        && (has("project")
+            || has("workspace")
+            || has("files")
+            || has("file")
+            || has("folder")
+            || has("folders")
+            || has("directory"))
     {
         return Some("search_project");
     }
     if (starts("read")
         || starts("describe")
         || starts("scan")
+        || starts("look at")
+        || starts("check")
+        || starts("show")
+        || starts("see")
         || starts("what is on")
-        || starts("tell me what is on"))
+        || starts("what s on")
+        || starts("whats on")
+        || starts("what can you see")
+        || starts("what do you see")
+        || starts("tell me what is on")
+        || starts("tell me what s on"))
         && has("screen")
     {
         return Some("read_screen");
@@ -674,6 +884,8 @@ fn route(request: &str) -> Option<&'static str> {
         || starts("launch")
         || starts("start")
         || starts("bring up")
+        || starts("pull up")
+        || starts("boot up")
         || starts("run")
         || starts("fire up")
         || starts("show")
@@ -682,19 +894,25 @@ fn route(request: &str) -> Option<&'static str> {
         || starts("view")
         || starts("visit")
         || starts("go to")
+        || starts("take me to")
         || starts("navigate to"))
     {
         return None;
     }
-    if has("settings") {
+    if has("settings") || has("preferences") || has("control panel") {
         return Some("open_settings");
     }
-    if (has("project") || has("workspace")) && !has("file") && !has("files") {
+    if (has("project") || has("workspace") || has("repo") || has("repository"))
+        && !has("file")
+        && !has("files")
+    {
         return Some("open_project");
     }
     let lower = request.to_lowercase();
     if starts("visit")
         || starts("go to")
+        || starts("take me to")
+        || starts("browse to")
         || starts("navigate to")
         || ["https://", "http://", ".com", ".org", ".net", ".io", ".dev"]
             .iter()
@@ -1058,6 +1276,24 @@ fn play_query(request: &str) -> Option<String> {
         "a song",
         "it",
         "that",
+        "this song",
+        "this track",
+        "this video",
+        "that song",
+        "that track",
+        "next",
+        "next song",
+        "next track",
+        "next video",
+        "next one",
+        "the next song",
+        "previous",
+        "prev",
+        "previous song",
+        "previous track",
+        "previous video",
+        "previous one",
+        "the previous song",
         "something",
         "anything",
     ];
@@ -1199,18 +1435,27 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
     match kind {
         "scroll_screen" => {
             let n = normalized(text);
-            if n.starts_with("scroll down") {
+            if n.contains("down") || n.contains("bottom") || n.contains("lower") {
                 Some(Proposal::Scroll(true))
-            } else if n.starts_with("scroll up") {
+            } else if n.contains("up") || n.contains("top") || n.contains("higher") {
                 Some(Proposal::Scroll(false))
             } else {
                 None
             }
         }
         "close_application" => {
-            let name = ["close ", "quit ", "exit "]
-                .iter()
-                .find_map(|p| after(p))?;
+            let name = [
+                "close down ",
+                "shut down ",
+                "close ",
+                "quit ",
+                "exit ",
+                "shut ",
+                "terminate ",
+                "kill ",
+            ]
+            .iter()
+            .find_map(|p| after(p))?;
             let name = if name
                 .get(..4)
                 .is_some_and(|p| p.eq_ignore_ascii_case("the "))
@@ -1292,9 +1537,11 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             crate::system::parse_key_speech(request).map(Proposal::PressKey)
         }
         "click_element" => {
-            let name = ["click on ", "click ", "press ", "tap "]
-                .iter()
-                .find_map(|p| after(p))?;
+            let name = [
+                "click on ", "click ", "press ", "tap ", "select ", "choose ", "pick ",
+            ]
+            .iter()
+            .find_map(|p| after(p))?;
             let name = if name
                 .get(..4)
                 .is_some_and(|p| p.eq_ignore_ascii_case("the "))
@@ -1344,7 +1591,9 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             // Pattern 1: "in [the] <box>, type|write <text>"
             if let Some(rest) = after("in ") {
                 let lower = rest.to_lowercase();
-                for sep in [", type ", " type ", ", write ", " write "] {
+                for sep in [
+                    ", type ", " type ", ", write ", " write ", ", enter ", " enter ",
+                ] {
                     if let Some(idx) = lower.find(sep) {
                         let target = clean_box(&rest[..idx]);
                         let body = clean_text(&rest[idx + sep.len()..])?;
@@ -1353,7 +1602,9 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
                 }
             }
             // Pattern 2: "type|write <text> into|in [the] <box>" or "type <text>"
-            let rest = ["type ", "write "].iter().find_map(|p| after(p))?;
+            let rest = ["type ", "write ", "enter ", "put "]
+                .iter()
+                .find_map(|p| after(p))?;
             let lower = rest.to_lowercase();
             for sep in [" into ", " in "] {
                 if let Some(idx) = lower.rfind(sep) {
@@ -1372,12 +1623,24 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             let path = [
                 "show me the folder ",
                 "show me folder ",
+                "show me the directory ",
+                "show me directory ",
                 "browse the folder ",
                 "browse folder ",
+                "browse the directory ",
+                "browse directory ",
                 "open the folder ",
                 "open folder ",
+                "open the directory ",
+                "open directory ",
                 "show the folder ",
                 "show folder ",
+                "show the directory ",
+                "show directory ",
+                "reveal the folder ",
+                "reveal folder ",
+                "reveal the directory ",
+                "reveal directory ",
             ]
             .iter()
             .find_map(|p| after(p))?;
@@ -1385,10 +1648,31 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
                 .then(|| Proposal::Folder(path.to_owned()))
         }
         "open_website" => {
-            let url = ["navigate to ", "go to ", "visit ", "open "]
-                .iter()
-                .find_map(|p| after(p))?;
-            (!url.is_empty() && !url.contains(' ')).then(|| Proposal::Website(url.to_owned()))
+            let url = [
+                "navigate to ",
+                "take me to ",
+                "browse to ",
+                "go to ",
+                "visit ",
+                "pull up ",
+                "open ",
+            ]
+            .iter()
+            .find_map(|p| after(p))?;
+            let url = url.trim_end_matches(['.', ',', '?', '!']);
+            if url.is_empty() || url.contains(' ') {
+                return None;
+            }
+            let lower = url.to_ascii_lowercase();
+            let resolved = if !url.contains('.')
+                && !lower.contains("://")
+                && !matches!(lower.as_str(), "localhost" | "intranet" | "router")
+            {
+                format!("{url}.com")
+            } else {
+                url.to_owned()
+            };
+            Some(Proposal::Website(resolved))
         }
         "open_settings" => {
             let page = crate::actions::SETTINGS_PAGES
@@ -1405,12 +1689,16 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             let name = [
                 "bring up ",
                 "fire up ",
+                "pull up ",
+                "boot up ",
+                "show me ",
                 "launch ",
                 "start ",
                 "run ",
                 "open up ",
                 "open ",
                 "show ",
+                "load ",
             ]
             .iter()
             .find_map(|p| after(p))?;
@@ -1419,6 +1707,14 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
                 .is_some_and(|p| p.eq_ignore_ascii_case("like "))
             {
                 name[5..].trim_start()
+            } else {
+                name
+            };
+            let name = if name
+                .get(..3)
+                .is_some_and(|p| p.eq_ignore_ascii_case("me "))
+            {
+                name[3..].trim_start()
             } else {
                 name
             };
@@ -1453,6 +1749,10 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
         "focus_window" => {
             let raw = [
                 "switch over to ",
+                "go back to ",
+                "return to ",
+                "jump to ",
+                "change to ",
                 "switch to ",
                 "focus on ",
                 "focus ",
@@ -1489,23 +1789,42 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
         }
         "undo_action" => Some(Proposal::Undo),
         "reopen_application" => {
-            let name = ["reopen ", "re-open ", "open again "]
+            let clean_name = |raw: &str| -> Option<String> {
+                let name = raw.trim_end_matches(['.', ',', '?', '!']).trim();
+                let name = if name.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("the ")) {
+                    name[4..].trim()
+                } else {
+                    name
+                };
+                match normalized(name).as_str() {
+                    "" | "it" | "that" | "last app" => None,
+                    _ if name.contains([',', ';', '\n']) || mentioned(name, "and") => None,
+                    _ => Some(name.to_owned()),
+                }
+            };
+            if let Some(name) = ["reopen ", "re-open ", "restart ", "open again "]
                 .iter()
-                .find_map(|p| after(p));
-            let Some(name) = name else {
-                return Some(Proposal::Undo);
-            };
-            let name = if name.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("the ")) {
-                name[4..].trim()
-            } else {
-                name
-            };
-            let name = name.trim_end_matches(['.', ',', '?', '!']).trim();
-            match normalized(name).as_str() {
-                "" | "it" | "that" | "last app" => Some(Proposal::Undo),
-                _ if name.contains([',', ';', '\n']) || mentioned(name, "and") => None,
-                _ => Some(Proposal::Reopen(name.to_owned())),
+                .find_map(|p| after(p))
+            {
+                return match normalized(name).as_str() {
+                    "" | "it" | "that" | "last app" => Some(Proposal::Undo),
+                    _ => clean_name(name).map(Proposal::Reopen),
+                };
             }
+            if let Some(rest) = after("open ") {
+                let trimmed = rest.trim_end_matches(['.', ',', '?', '!']).trim();
+                if trimmed.len() > 6
+                    && trimmed
+                        .get(trimmed.len() - 6..)
+                        .is_some_and(|s| s.eq_ignore_ascii_case(" again"))
+                {
+                    let name = trimmed[..trimmed.len() - 6].trim();
+                    if let Some(found) = clean_name(name) {
+                        return Some(Proposal::Reopen(found));
+                    }
+                }
+            }
+            Some(Proposal::Undo)
         }
         "volume_control" => {
             let n = normalized(text);
@@ -1530,9 +1849,13 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             let n = normalized(text);
             let action = if n.contains("stop") {
                 "stop"
-            } else if n.contains("next") || n.contains("skip") {
+            } else if n.contains("next") || n.contains("skip") || n.contains("forward") {
                 "next"
-            } else if n.contains("previous") || n.contains("prev") || n.contains("go back") {
+            } else if n.contains("previous")
+                || n.contains("prev")
+                || n.contains("go back")
+                || n.contains("rewind")
+            {
                 "previous"
             } else if n.contains("pause") || n.contains("play") || n.contains("resume") {
                 "play_pause"
@@ -1567,9 +1890,21 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             Proposal::ProfileUpdate { field, value }
         }),
         "remember_fact" => {
-            let fact = ["remember ", "note that ", "keep in mind "]
-                .iter()
-                .find_map(|p| after(p))?;
+            let fact = [
+                "remember ",
+                "note that ",
+                "note this ",
+                "make a note ",
+                "keep in mind ",
+                "save this ",
+                "don't forget ",
+                "don t forget ",
+                "dont forget ",
+                "do not forget ",
+                "never forget ",
+            ]
+            .iter()
+            .find_map(|p| after(p))?;
             let fact = if fact
                 .get(..5)
                 .is_some_and(|p| p.eq_ignore_ascii_case("that "))
@@ -1666,6 +2001,324 @@ fn parse_proposal(result: &Value, request: &str) -> Option<Proposal> {
             };
             Some(Proposal::ProfileUpdate { field: canonical, value })
         }
+        _ => None,
+    }
+}
+/// Lowest model confidence accepted from the full-catalog fallback. Static or
+/// gibberish requests stay well below this; real commands measured 0.21-0.57.
+const FALLBACK_CONFIDENCE: f64 = 0.18;
+
+fn parse_full_catalog(result: &Value, request: &str) -> Option<Proposal> {
+    if ["do not", "don t", "never", "cancel", "not open"]
+        .iter()
+        .any(|phrase| mentioned(request, phrase))
+    {
+        return None;
+    }
+    if (mentioned(request, "shut down") || mentioned(request, "shutdown"))
+        && ["computer", "pc", "system", "windows", "laptop", "machine"]
+            .iter()
+            .any(|w| mentioned(request, w))
+    {
+        return None;
+    }
+    if result
+        .pointer("/validation/negation")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return None;
+    }
+    let confidence = result.get("confidence").and_then(Value::as_f64)?;
+    if confidence < FALLBACK_CONFIDENCE {
+        return None;
+    }
+    let calls = result.get("function_calls")?.as_array()?;
+    if calls.len() != 1 {
+        return None;
+    }
+    let call = &calls[0];
+    let name = call.get("name")?.as_str()?;
+    let args = call.get("arguments")?.as_object()?;
+    let one = |key: &str| -> Option<String> {
+        let s = args.get(key)?.as_str()?.trim();
+        if args.len() != 1 || s.is_empty() || s.chars().count() > 2000 || !mentioned(request, s) {
+            return None;
+        }
+        Some(s.to_owned())
+    };
+    let clean_name = |raw: &str| -> Option<String> {
+        let mut name = raw.trim().trim_end_matches(['.', ',', '?', '!']).trim();
+        if name.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("the ")) {
+            name = name[4..].trim();
+        }
+        if name.is_empty()
+            || name.chars().count() > 200
+            || name.contains([',', ';', '\n'])
+            || matches!(
+                normalized(name).as_str(),
+                "it" | "that" | "this" | "window" | "app" | "application" | "something"
+                    | "anything"
+            )
+        {
+            return None;
+        }
+        Some(name.to_owned())
+    };
+    match name {
+        "scroll_screen" => {
+            if args.len() != 1 {
+                return None;
+            }
+            match args.get("direction")?.as_str()? {
+                "down" => Some(Proposal::Scroll(true)),
+                "up" => Some(Proposal::Scroll(false)),
+                _ => None,
+            }
+        }
+        "close_application" => {
+            let name = clean_name(&one("application")?)?;
+            if matches!(
+                normalized(&name).as_str(),
+                "computer" | "pc" | "system" | "windows" | "laptop" | "machine"
+            ) {
+                return None;
+            }
+            Some(Proposal::Close(name))
+        }
+        "focus_window" => Some(Proposal::Focus(clean_name(&one("application")?)?)),
+        "reopen_application" => Some(Proposal::Reopen(clean_name(&one("application")?)?)),
+        "run_routine" => {
+            let name = clean_name(&one("name")?)?;
+            if name.chars().count() > 60 || mentioned(&name, "and") {
+                return None;
+            }
+            Some(Proposal::RunRoutine(name))
+        }
+        "click_element" => {
+            let raw = clean_name(&one("name")?)?;
+            let mut candidate = raw.as_str();
+            for suffix in [" button", " options", " option", " choices", " choice"] {
+                if candidate.len() > suffix.len()
+                    && candidate
+                        .is_char_boundary(candidate.len() - suffix.len())
+                    && candidate[candidate.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+                {
+                    candidate = candidate[..candidate.len() - suffix.len()].trim();
+                    break;
+                }
+            }
+            (!candidate.is_empty()).then(|| Proposal::Click(candidate.to_owned()))
+        }
+        "resize_window" => {
+            if !args.keys().all(|k| k == "action" || k == "target") {
+                return None;
+            }
+            let action = args.get("action")?.as_str()?.trim().to_lowercase();
+            let valid_action = matches!(
+                action.as_str(),
+                "maximize"
+                    | "minimize"
+                    | "restore"
+                    | "left"
+                    | "right"
+                    | "next-monitor"
+                    | "prev-monitor"
+            ) || action
+                .strip_prefix("monitor:")
+                .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| (1..=16).contains(&n)))
+                || action.split_once('x').is_some_and(|(w, h)| {
+                    w.parse::<u32>().is_ok_and(|w| (200..=7680).contains(&w))
+                        && h.parse::<u32>().is_ok_and(|h| (150..=4320).contains(&h))
+                });
+            if !valid_action {
+                return None;
+            }
+            let target = match args.get("target") {
+                Some(Value::Null) | None => None,
+                Some(Value::String(t)) => {
+                    let t = t.trim();
+                    let t = if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("the ")) {
+                        t[4..].trim()
+                    } else {
+                        t
+                    };
+                    if t.is_empty() || t.chars().count() > 200 || !mentioned(request, t) {
+                        return None;
+                    }
+                    match normalized(t).as_str() {
+                        "it" | "this" | "that" | "window" | "this window" | "active window"
+                        | "current window" => None,
+                        _ => Some(t.to_owned()),
+                    }
+                }
+                _ => return None,
+            };
+            Some(Proposal::Resize { target, action })
+        }
+        "press_key" => {
+            if let Some(key) = crate::system::parse_key_speech(request) {
+                return Some(Proposal::PressKey(key));
+            }
+            let keys = args.get("keys")?.as_str()?.trim();
+            if args.len() != 1 || keys.is_empty() || keys.chars().count() > 80 {
+                return None;
+            }
+            crate::system::parse_key_speech(&format!("press {keys}")).map(Proposal::PressKey)
+        }
+        "type_text" => {
+            if !args.keys().all(|k| k == "text" || k == "target") {
+                return None;
+            }
+            let text = args.get("text")?.as_str()?.trim();
+            if text.is_empty() || text.chars().count() > 2000 || !mentioned(request, text) {
+                return None;
+            }
+            let target = match args.get("target") {
+                Some(Value::Null) | None => None,
+                Some(Value::String(t)) => {
+                    let t = t.trim();
+                    if t.is_empty() || t.chars().count() > 200 || !mentioned(request, t) {
+                        return None;
+                    }
+                    let t = if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("the ")) {
+                        t[4..].trim()
+                    } else {
+                        t
+                    };
+                    (!t.is_empty()).then(|| t.to_owned())
+                }
+                _ => return None,
+            };
+            Some(Proposal::TypeText {
+                target,
+                text: text.to_owned(),
+            })
+        }
+        "volume_control" => {
+            if args.len() != 1 {
+                return None;
+            }
+            match args.get("action")?.as_str()? {
+                action @ ("up" | "down" | "mute") => Some(Proposal::Volume(action.into())),
+                _ => None,
+            }
+        }
+        "media_control" => {
+            if args.len() != 1 {
+                return None;
+            }
+            match args.get("action")?.as_str()? {
+                action @ ("play_pause" | "next" | "previous" | "stop") => {
+                    Some(Proposal::Media(action.into()))
+                }
+                _ => None,
+            }
+        }
+        "lock_pc" => {
+            if !args.is_empty() || !mentioned(request, "lock") {
+                return None;
+            }
+            let ok = [
+                "computer",
+                "pc",
+                "screen",
+                "windows",
+                "workstation",
+                "laptop",
+                "it",
+            ]
+            .iter()
+            .any(|w| mentioned(request, w));
+            ok.then_some(Proposal::Lock)
+        }
+        "undo_action" => {
+            if !args.is_empty() {
+                return None;
+            }
+            let ok = ["undo", "revert", "back"]
+                .iter()
+                .any(|w| mentioned(request, w));
+            ok.then_some(Proposal::Undo)
+        }
+        "copy_clipboard" => {
+            (args.is_empty() && mentioned(request, "copy")).then_some(Proposal::Copy)
+        }
+        "paste_clipboard" => {
+            (args.is_empty() && mentioned(request, "paste")).then_some(Proposal::Paste)
+        }
+        "remind_me" => {
+            if let Some((seconds, text)) = parse_reminder(request) {
+                return Some(Proposal::Remind { seconds, text });
+            }
+            let minutes = args.get("minutes")?.as_u64()?;
+            if !(1..=24 * 60).contains(&minutes) {
+                return None;
+            }
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if text.chars().count() > 300 {
+                return None;
+            }
+            Some(Proposal::Remind {
+                seconds: minutes * 60,
+                text: text.to_owned(),
+            })
+        }
+        "play_music" => Some(Proposal::PlayMusic(one("query")?)),
+        "open_file" => {
+            let lower = request.to_lowercase();
+            let ok = mentioned(request, "file")
+                || [
+                    ".md", ".txt", ".pdf", ".rs", ".docx", ".csv", ".json", ".toml", ".yaml",
+                    ".yml", ".png", ".jpg",
+                ]
+                .iter()
+                .any(|ext| lower.contains(ext));
+            ok.then(|| parse_proposal(result, request)).flatten()
+        }
+        "open_folder" => {
+            let ok = mentioned(request, "folder")
+                || mentioned(request, "directory")
+                || mentioned(request, "dir")
+                || request.contains('\\')
+                || request.contains('/');
+            ok.then(|| parse_proposal(result, request)).flatten()
+        }
+        "search_project" => {
+            let ok = [
+                "project",
+                "workspace",
+                "files",
+                "file",
+                "folder",
+                "folders",
+                "directory",
+                "repo",
+            ]
+            .iter()
+            .any(|w| mentioned(request, w));
+            ok.then(|| parse_proposal(result, request)).flatten()
+        }
+        "open_website" => {
+            let lower = request.to_lowercase();
+            let ok = mentioned(request, "website")
+                || mentioned(request, "site")
+                || mentioned(request, "page")
+                || lower.contains("https://")
+                || lower.contains("http://")
+                || [".com", ".org", ".net", ".io", ".dev", ".app"]
+                    .iter()
+                    .any(|s| lower.contains(s));
+            ok.then(|| parse_proposal(result, request)).flatten()
+        }
+        "remember_fact" => {
+            let ok = ["remember", "note", "keep in mind", "save this"]
+                .iter()
+                .any(|w| mentioned(request, w));
+            ok.then(|| parse_proposal(result, request)).flatten()
+        }
+        "open_application" | "open_project" | "open_settings" | "read_screen" | "fill_form"
+        | "update_profile" => parse_proposal(result, request),
         _ => None,
     }
 }
@@ -1781,7 +2434,7 @@ impl Cactus {
     }
     fn propose_single(&self, text: &str, context: &str) -> Result<Option<Proposal>, String> {
         let Some(kind) = route(text) else {
-            return Ok(None);
+            return self.needle_fallback(text, context);
         };
         if matches!(
             kind,
@@ -1794,6 +2447,8 @@ impl Cactus {
                 | "press_key"
                 | "type_text"
                 | "focus_window"
+                | "read_screen"
+                | "remember_fact"
                 | "undo_action"
                 | "reopen_application"
                 | "volume_control"
@@ -1807,7 +2462,10 @@ impl Cactus {
                 | "fill_form"
                 | "update_profile"
         ) {
-            return Ok(literal_proposal(kind, text));
+            return match literal_proposal(kind, text) {
+                Some(proposal) => Ok(Some(proposal)),
+                None => self.needle_fallback(text, context),
+            };
         }
         let catalog: Value = serde_json::from_str(TOOLS).map_err(|e| e.to_string())?;
         let selected: Vec<&Value> = catalog
@@ -1848,11 +2506,45 @@ impl Cactus {
         match result {
             Ok(result) => {
                 let proposed = parse_proposal(&result, text).filter(|p| p.kind() == kind);
-                Ok(literal.or(proposed))
+                match literal.or(proposed) {
+                    Some(proposal) => Ok(Some(proposal)),
+                    None => self.needle_fallback(text, context),
+                }
             }
             Err(_) if literal.is_some() => Ok(literal),
             Err(error) => Err(error),
         }
+    }
+    fn needle_fallback(&self, text: &str, context: &str) -> Result<Option<Proposal>, String> {
+        let mut tools = tempfile::Builder::new()
+            .suffix(".json")
+            .tempfile()
+            .map_err(|e| e.to_string())?;
+        tools
+            .write_all(TOOLS.as_bytes())
+            .map_err(|e| e.to_string())?;
+        tools.flush().map_err(|e| e.to_string())?;
+        let mut system = tempfile::Builder::new()
+            .suffix(".txt")
+            .tempfile()
+            .map_err(|e| e.to_string())?;
+        system
+            .write_all(context.as_bytes())
+            .map_err(|e| e.to_string())?;
+        system.flush().map_err(|e| e.to_string())?;
+        let result = self.run(&[
+            "--model".as_ref(),
+            self.command.as_os_str(),
+            "--tools".as_ref(),
+            tools.path().as_os_str(),
+            "--system".as_ref(),
+            system.path().as_os_str(),
+            "--prompt".as_ref(),
+            text.as_ref(),
+        ]);
+        Ok(result
+            .ok()
+            .and_then(|result| parse_full_catalog(&result, text)))
     }
 }
 pub fn defaults(root: &Path) -> Cactus {
@@ -2397,5 +3089,176 @@ mod tests {
             parse_proposal(&call, "Launch Calculator"),
             Some(Proposal::Calculator)
         ));
+    }
+    #[test]
+    fn routes_broader_natural_phrasings() {
+        assert_eq!(route("Show me the calculator"), Some("open_application"));
+        assert_eq!(
+            route("I want to open the calculator"),
+            Some("open_application")
+        );
+        assert_eq!(route("Turn it up"), Some("volume_control"));
+        assert_eq!(route("Make it louder"), Some("volume_control"));
+        assert_eq!(route("Take me to youtube"), Some("open_website"));
+        assert_eq!(route("Go back to Chrome"), Some("focus_window"));
+        assert_eq!(route("Shut down Notepad"), Some("close_application"));
+        assert_eq!(route("Shut down the computer"), None);
+        assert_eq!(route("Restart Notepad"), Some("reopen_application"));
+        assert_eq!(route("Open Notepad again"), Some("reopen_application"));
+        assert_eq!(route("Scroll to the bottom"), Some("scroll_screen"));
+        assert_eq!(route("Page up"), Some("scroll_screen"));
+        assert_eq!(
+            route("Don't forget that tests run offline"),
+            Some("remember_fact")
+        );
+        assert_eq!(
+            route("Make a note that tests run offline"),
+            Some("remember_fact")
+        );
+        assert_eq!(route("Revert"), Some("undo_action"));
+        assert_eq!(route("Take that back"), Some("undo_action"));
+        assert_eq!(route("What's on my screen"), Some("read_screen"));
+        assert_eq!(
+            route("Put hello world in the search box"),
+            Some("type_text")
+        );
+        assert_eq!(route("Next video"), Some("media_control"));
+        assert_eq!(route("Skip this song"), Some("media_control"));
+        assert_eq!(route("Move to the next song"), Some("media_control"));
+        assert_eq!(route("Select the red button"), Some("click_element"));
+        assert_eq!(route("Choose the C option"), Some("click_element"));
+        assert_eq!(
+            route("Please open the calculator for me"),
+            Some("open_application")
+        );
+        assert_eq!(route("Open Chrome please"), Some("open_application"));
+        assert_eq!(
+            route("I want to play Shape of You"),
+            Some("play_music")
+        );
+        assert!(matches!(
+            literal_proposal("open_website", "Take me to youtube"),
+            Some(Proposal::Website(s)) if s == "youtube.com"
+        ));
+        assert!(matches!(
+            literal_proposal("focus_window", "Go back to Chrome"),
+            Some(Proposal::Focus(s)) if s == "Chrome"
+        ));
+        assert!(matches!(
+            literal_proposal("close_application", "Shut down Notepad"),
+            Some(Proposal::Close(s)) if s == "Notepad"
+        ));
+        assert!(matches!(
+            literal_proposal("reopen_application", "Restart Notepad"),
+            Some(Proposal::Reopen(s)) if s == "Notepad"
+        ));
+        assert!(matches!(
+            literal_proposal("reopen_application", "Open Notepad again"),
+            Some(Proposal::Reopen(s)) if s == "Notepad"
+        ));
+        assert!(matches!(
+            literal_proposal("remember_fact", "Don't forget that tests run offline"),
+            Some(Proposal::Remember(s)) if s == "tests run offline"
+        ));
+        assert!(matches!(
+            literal_proposal("remember_fact", "Make a note that tests run offline"),
+            Some(Proposal::Remember(s)) if s == "tests run offline"
+        ));
+        assert!(matches!(
+            literal_proposal("scroll_screen", "Scroll to the bottom"),
+            Some(Proposal::Scroll(true))
+        ));
+        assert!(matches!(
+            literal_proposal("type_text", "Put hello world in the search box"),
+            Some(Proposal::TypeText { target: Some(t), text }) if t == "search box" && text == "hello world"
+        ));
+        assert!(matches!(
+            literal_proposal("click_element", "Choose the C option"),
+            Some(Proposal::Click(s)) if s == "C"
+        ));
+        assert!(matches!(
+            literal_proposal("media_control", "Move to the next song"),
+            Some(Proposal::Media(s)) if s == "next"
+        ));
+        assert!(matches!(
+            literal_proposal("volume_control", "Turn it up"),
+            Some(Proposal::Volume(s)) if s == "up"
+        ));
+        assert!(matches!(
+            literal_proposal("open_application", "Show me the calculator"),
+            Some(Proposal::Calculator)
+        ));
+    }
+    #[test]
+    fn parses_full_catalog_fallback_with_guards() {
+        let volume = json!({
+            "function_calls": [{"name": "volume_control", "arguments": {"action": "up"}}],
+            "confidence": 0.68,
+            "validation": {"negation": false}
+        });
+        assert!(matches!(
+            parse_full_catalog(&volume, "turn on the volume"),
+            Some(Proposal::Volume(a)) if a == "up"
+        ));
+        let screen = json!({
+            "function_calls": [{"name": "read_screen", "arguments": {}}],
+            "confidence": 0.65
+        });
+        assert!(matches!(
+            parse_full_catalog(&screen, "what is my screen showing"),
+            Some(Proposal::Screen)
+        ));
+        let low = json!({
+            "function_calls": [{"name": "volume_control", "arguments": {"action": "up"}}],
+            "confidence": 0.12
+        });
+        assert!(parse_full_catalog(&low, "turn on the volume").is_none());
+        let negated = json!({
+            "function_calls": [{"name": "read_screen", "arguments": {}}],
+            "confidence": 0.9,
+            "validation": {"negation": true}
+        });
+        assert!(parse_full_catalog(&negated, "show me my screen").is_none());
+        let cancel = json!({
+            "function_calls": [{"name": "open_application", "arguments": {"application": "calculator"}}],
+            "confidence": 0.9
+        });
+        assert!(parse_full_catalog(&cancel, "Cancel opening Calculator").is_none());
+        let resize = json!({
+            "function_calls": [{"name": "resize_window", "arguments": {"action": "next"}}],
+            "confidence": 0.3
+        });
+        assert!(parse_full_catalog(&resize, "move to the next song").is_none());
+        let close = json!({
+            "function_calls": [{"name": "close_application", "arguments": {"application": "computer"}}],
+            "confidence": 0.9
+        });
+        assert!(parse_full_catalog(&close, "shut down the computer").is_none());
+        let shutdown = json!({
+            "function_calls": [{"name": "lock_pc", "arguments": {}}],
+            "confidence": 0.9
+        });
+        assert!(parse_full_catalog(&shutdown, "shut down the computer").is_none());
+        let lax = json!({
+            "function_calls": [{"name": "open_file", "arguments": {"path": "calculator"}}],
+            "confidence": 0.43
+        });
+        assert!(parse_full_catalog(&lax, "give me the calculator").is_none());
+        let click = json!({
+            "function_calls": [{"name": "click_element", "arguments": {"name": "red button"}}],
+            "confidence": 0.5
+        });
+        assert!(matches!(
+            parse_full_catalog(&click, "click the red button"),
+            Some(Proposal::Click(s)) if s == "red"
+        ));
+        let multi = json!({
+            "function_calls": [
+                {"name": "read_screen", "arguments": {}},
+                {"name": "lock_pc", "arguments": {}}
+            ],
+            "confidence": 0.9
+        });
+        assert!(parse_full_catalog(&multi, "lock my screen").is_none());
     }
 }

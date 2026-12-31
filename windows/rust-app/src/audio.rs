@@ -160,10 +160,6 @@ fn pick_input_device(name: Option<&str>) -> Result<cpal::Device, String> {
     host.default_input_device().ok_or("No microphone found".into())
 }
 
-pub fn start_with_config(config: EndpointConfig) -> Result<Capture, String> {
-    start_with_config_device(config, None)
-}
-
 /// Starts capture on a named input device (or the system default when blank).
 pub fn start_with_config_device(
     config: EndpointConfig,
@@ -238,6 +234,16 @@ impl Capture {
             .map(|s| s.len() as f32 / self.channels as f32 / self.rate as f32)
             .unwrap_or(0.0)
     }
+    /// Writes the audio captured so far as a WAV clip and clears the buffer
+    /// so the stream can keep running for the next utterance.
+    pub fn take_clip(&mut self) -> Result<NamedTempFile, String> {
+        let taken = {
+            let mut samples = self.samples.lock().map_err(|e| e.to_string())?;
+            std::mem::take(&mut *samples)
+        };
+        self.endpoint = Endpoint::default();
+        write_clip(&taken, self.rate, self.channels)
+    }
     pub fn finish(self) -> Result<NamedTempFile, String> {
         let Self {
             _stream,
@@ -248,37 +254,41 @@ impl Capture {
         } = self;
         drop(_stream);
         let samples = samples.lock().map_err(|e| e.to_string())?;
-        let mut mono: Vec<f32> = samples
-            .chunks_exact(channels)
-            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-            .collect();
-        if mono.is_empty() {
-            return Err("No audio captured".into());
-        }
-        high_pass(&mut mono, rate);
-        normalize(&mut mono);
-        // Cactus accepts any WAV sample rate, so the clip is written at the
-        // device's native rate instead of being linearly resampled to 16 kHz.
-        let file = tempfile::Builder::new()
-            .suffix(".wav")
-            .tempfile()
-            .map_err(|e| e.to_string())?;
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::new(file.reopen().map_err(|e| e.to_string())?, spec)
-            .map_err(|e| e.to_string())?;
-        for sample in &mono {
-            writer
-                .write_sample((sample.clamp(-1.0, 1.0) * 32767.0) as i16)
-                .map_err(|e| e.to_string())?;
-        }
-        writer.finalize().map_err(|e| e.to_string())?;
-        Ok(file)
+        write_clip(&samples, rate, channels)
     }
+}
+
+fn write_clip(samples: &[f32], rate: u32, channels: usize) -> Result<NamedTempFile, String> {
+    let mut mono: Vec<f32> = samples
+        .chunks_exact(channels)
+        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+        .collect();
+    if mono.is_empty() {
+        return Err("No audio captured".into());
+    }
+    high_pass(&mut mono, rate);
+    normalize(&mut mono);
+    // Cactus accepts any WAV sample rate, so the clip is written at the
+    // device's native rate instead of being linearly resampled to 16 kHz.
+    let file = tempfile::Builder::new()
+        .suffix(".wav")
+        .tempfile()
+        .map_err(|e| e.to_string())?;
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::new(file.reopen().map_err(|e| e.to_string())?, spec)
+        .map_err(|e| e.to_string())?;
+    for sample in &mono {
+        writer
+            .write_sample((sample.clamp(-1.0, 1.0) * 32767.0) as i16)
+            .map_err(|e| e.to_string())?;
+    }
+    writer.finalize().map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
 #[cfg(test)]

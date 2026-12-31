@@ -699,5 +699,131 @@
       { "kind": "type_text", "argument": "rock and roll" },
       { "kind": "press_key", "argument": "enter" }
     ]
+  },
+  {
+    "text": "Show me the calculator",
+    "kind": "open_application",
+    "argument": "calculator"
+  },
+  {
+    "text": "I want to open the calculator",
+    "kind": "open_application",
+    "argument": "calculator"
+  },
+  {
+    "text": "Please open the calculator for me",
+    "kind": "open_application",
+    "argument": "calculator"
+  },
+  {
+    "text": "Open Chrome please",
+    "kind": "open_application",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Turn on the volume",
+    "kind": "volume_control",
+    "argument": "up"
+  },
+  {
+    "text": "Turn it up",
+    "kind": "volume_control",
+    "argument": "up"
+  },
+  {
+    "text": "Make it louder",
+    "kind": "volume_control",
+    "argument": "up"
+  },
+  {
+    "text": "What is my screen showing",
+    "kind": "read_screen"
+  },
+  {
+    "text": "Take me to youtube",
+    "kind": "open_website",
+    "argument": "youtube.com"
+  },
+  {
+    "text": "Go back to Chrome",
+    "kind": "focus_window",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Shut down Notepad",
+    "kind": "close_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Restart Notepad",
+    "kind": "reopen_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Open Notepad again",
+    "kind": "reopen_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Scroll to the bottom",
+    "kind": "scroll_screen",
+    "argument": "down"
+  },
+  {
+    "text": "Page up",
+    "kind": "scroll_screen",
+    "argument": "up"
+  },
+  {
+    "text": "Don't forget that tests run offline",
+    "kind": "remember_fact",
+    "argument": "tests run offline"
+  },
+  {
+    "text": "Make a note that tests run offline",
+    "kind": "remember_fact",
+    "argument": "tests run offline"
+  },
+  {
+    "text": "Revert",
+    "kind": "undo_action"
+  },
+  {
+    "text": "Take that back",
+    "kind": "undo_action"
+  },
+  {
+    "text": "Put hello world in the search box",
+    "kind": "type_text",
+    "argument": "hello world"
+  },
+  {
+    "text": "Move to the next song",
+    "kind": "media_control",
+    "argument": "next"
+  },
+  {
+    "text": "Skip this song",
+    "kind": "media_control",
+    "argument": "next"
+  },
+  {
+    "text": "Select the red button",
+    "kind": "click_element",
+    "argument": "red"
+  },
+  {
+    "text": "Choose the C option",
+    "kind": "click_element",
+    "argument": "C"
+  },
+  {
+    "text": "I want to play Shape of You",
+    "kind": "play_music",
+    "argument": "Shape of You"
+  },
+  {
+    "text": "Shut down the computer",
+    "kind": "none"
   }
 ]
