@@ -205,6 +205,10 @@ struct Settings {
     sounds_enabled: bool,
     toasts_enabled: bool,
     music_service: String,
+    /// "cactus" (default Whistle) or "tinyasr".
+    speech_backend: String,
+    tinyasr_model: String,
+    tinyasr_vad: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -237,6 +241,9 @@ impl Default for Settings {
             sounds_enabled: true,
             toasts_enabled: true,
             music_service: "youtube".into(),
+            speech_backend: "cactus".into(),
+            tinyasr_model: String::new(),
+            tinyasr_vad: String::new(),
         }
     }
 }
@@ -296,6 +303,7 @@ enum Event {
     Hotkey,
     MicTest(Result<String, String>),
     Update(Result<Option<String>, String>),
+    TinyAsr(Result<String, String>),
 }
 enum Pending {
     Action(Proposal),
@@ -601,10 +609,18 @@ impl App {
         });
     }
     fn cactus(&self) -> Cactus {
+        let (tinyasr_model, tinyasr_vad) = crate::tinyasr_local::resolve(
+            &self.root,
+            &self.settings.tinyasr_model,
+            &self.settings.tinyasr_vad,
+        );
         Cactus {
             runner: self.settings.runner.clone().into(),
             speech: self.settings.speech.clone().into(),
             command: self.settings.command.clone().into(),
+            speech_backend: self.settings.speech_backend.clone(),
+            tinyasr_model,
+            tinyasr_vad,
         }
     }
     fn write_settings(&self) -> Result<(), String> {
@@ -1025,6 +1041,14 @@ impl App {
                 }
                 continue;
             }
+            if let Event::TinyAsr(result) = event {
+                self.model_busy = false;
+                self.status = match result {
+                    Ok(msg) => msg,
+                    Err(e) => e,
+                };
+                continue;
+            }
             if let Event::Apps(result) = event {
                 self.apps_busy = false;
                 match result {
@@ -1130,6 +1154,7 @@ impl App {
             }
             self.busy = false;
             match event {
+                Event::TinyAsr(_) => {}
                 Event::Voice(Ok((heard, text, action))) => {
                     self.heard = heard.clone();
                     self.transcript = text.clone();
@@ -3291,6 +3316,72 @@ impl App {
         ] {
             ui.label(label);
             ui.text_edit_singleline(value);
+        }
+        ui.separator();
+        ui.label("Speech recognition backend");
+        let is_tinyasr = self.settings.speech_backend.eq_ignore_ascii_case("tinyasr");
+        let mut backend_changed = false;
+        egui::ComboBox::from_id_salt("speech_backend")
+            .selected_text(if is_tinyasr {
+                "TinyASR (local INT4)"
+            } else {
+                "Cactus Whistle (recommended)"
+            })
+            .show_ui(ui, |ui| {
+                backend_changed |= ui
+                    .selectable_value(
+                        &mut self.settings.speech_backend,
+                        "cactus".into(),
+                        "Cactus Whistle (recommended)",
+                    )
+                    .changed();
+                backend_changed |= ui
+                    .selectable_value(
+                        &mut self.settings.speech_backend,
+                        "tinyasr".into(),
+                        "TinyASR (local INT4)",
+                    )
+                    .changed();
+            });
+        if backend_changed {
+            self.persist_settings();
+        }
+        if is_tinyasr {
+            ui.small("TinyASR uses its own INT4 .tzf model packs plus Silero VAD from Hugging Face (TelegramMessenger/TinyASR). The Cactus Whistle model above is not used while TinyASR is selected.");
+            for (label, value) in [
+                (
+                    "TinyASR model pack (.tzf, blank = auto-detect in data/models/tinyasr)",
+                    &mut self.settings.tinyasr_model,
+                ),
+                (
+                    "TinyASR Silero VAD (.onnx, blank = auto-detect)",
+                    &mut self.settings.tinyasr_vad,
+                ),
+            ] {
+                ui.label(label);
+                ui.text_edit_singleline(value);
+            }
+            ui.small(crate::tinyasr_local::status(
+                &self.root,
+                &self.settings.tinyasr_model,
+                &self.settings.tinyasr_vad,
+            ));
+            if ui
+                .add_enabled(
+                    !self.model_busy,
+                    egui::Button::new("Download TinyASR English model (en/es/it/pt)"),
+                )
+                .clicked()
+            {
+                self.model_busy = true;
+                let root = self.root.clone();
+                let tx = self.tx.clone();
+                self.status = "Downloading TinyASR model pack and Silero VAD…".into();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Event::TinyAsr(models::download_tinyasr(&root)));
+                });
+            }
+            ui.small("Model downloads are stored locally in data/models/tinyasr and are never committed or bundled with the app.");
         }
         if ui.button("Save settings").clicked() {
             self.save_settings();

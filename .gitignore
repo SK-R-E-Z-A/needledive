@@ -1,6 +1,8 @@
 # Downloaded models & weights (never commit)
 *.gguf
 *.cact
+*.tzf
+*.tpar
 *.onnx
 *.safetensors
 *.bin

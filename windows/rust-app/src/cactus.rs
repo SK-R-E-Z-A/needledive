@@ -2420,6 +2420,10 @@ pub struct Cactus {
     pub runner: PathBuf,
     pub speech: PathBuf,
     pub command: PathBuf,
+    /// Speech backend: "cactus" (default, Whistle) or "tinyasr".
+    pub speech_backend: String,
+    pub tinyasr_model: PathBuf,
+    pub tinyasr_vad: PathBuf,
 }
 impl Cactus {
     pub fn probe_needle(&self) -> Result<(), String> {
@@ -2458,6 +2462,14 @@ impl Cactus {
         learned_keywords: &[String],
         language: &str,
     ) -> Result<String, String> {
+        if self.speech_backend.trim().eq_ignore_ascii_case("tinyasr") {
+            return crate::tinyasr_local::transcribe(
+                wav,
+                &self.tinyasr_model,
+                &self.tinyasr_vad,
+                language,
+            );
+        }
         let keywords = merge_keywords(learned_keywords, crate::actions::speech_keywords()).join("\n");
         let hints = if keywords.is_empty() {
             None
@@ -2633,6 +2645,9 @@ pub fn defaults(root: &Path) -> Cactus {
         runner: root.join("runtime/cactus.exe"),
         speech: root.join("models/whistle.cact"),
         command: root.join("models/needle3.cact"),
+        speech_backend: "cactus".into(),
+        tinyasr_model: root.join("models/tinyasr").join(crate::tinyasr_local::DEFAULT_PACK),
+        tinyasr_vad: root.join("models/tinyasr").join(crate::tinyasr_local::DEFAULT_VAD),
     }
 }
 /// Builds the Whisper/Whistle CLI arguments, forcing the language when set and
