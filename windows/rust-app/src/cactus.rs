@@ -663,6 +663,9 @@ fn route(request: &str) -> Option<&'static str> {
     {
         return Some("volume_control");
     }
+    if first_video_request(request).is_some() {
+        return Some("click_element");
+    }
     if starts("play") && play_query(&cleaned).is_some() {
         return Some("play_music");
     }
@@ -1222,6 +1225,69 @@ fn is_known_profile_field(canonical: &str) -> bool {
         .any(|(name, _)| *name == canonical)
 }
 
+/// Detects positional requests for the first/top video or result on the page
+/// that is already open ("play the first video", "watch the top result") so
+/// they click that entry instead of searching for a new video.
+fn first_video_request(request: &str) -> Option<String> {
+    let cleaned = clean_command(request);
+    let n = normalized(&cleaned);
+    let mut rest = n.as_str();
+    let mut verb = false;
+    for prefix in ["play ", "put on ", "watch ", "start playing "] {
+        if let Some(stripped) = rest.strip_prefix(prefix) {
+            rest = stripped.trim_start();
+            verb = true;
+            break;
+        }
+    }
+    if !verb {
+        return None;
+    }
+    rest = rest.strip_prefix("the ").unwrap_or(rest).trim();
+    loop {
+        let before = rest.len();
+        for suffix in [
+            " please",
+            " for me",
+            " right now",
+            " now",
+            " on youtube",
+            " on youtube com",
+            " on the page",
+            " on this page",
+            " on the screen",
+            " on my screen",
+            " in the results",
+            " from the results",
+            " on the results",
+            " on the results page",
+            " on the home page",
+            " on my home page",
+            " on the home feed",
+        ] {
+            if let Some(stripped) = rest.strip_suffix(suffix) {
+                rest = stripped.trim();
+            }
+        }
+        if rest.len() == before {
+            break;
+        }
+    }
+    matches!(
+        rest,
+        "first video"
+            | "top video"
+            | "first result"
+            | "top result"
+            | "first one"
+            | "video one"
+            | "number one video"
+            | "first video result"
+            | "first video link"
+    )
+    .then(|| "first video".to_owned())
+}
+
 /// Extracts the song or artist from "play …". Returns None for generic requests
 /// such as "play music", "play some music" or "play" (those stay media play/pause).
 fn play_query(request: &str) -> Option<String> {
@@ -1281,6 +1347,18 @@ fn play_query(request: &str) -> Option<String> {
         "this video",
         "that song",
         "that track",
+        "first video",
+        "the first video",
+        "top video",
+        "the top video",
+        "first result",
+        "the first result",
+        "top result",
+        "the top result",
+        "first one",
+        "the first one",
+        "video one",
+        "number one video",
         "next",
         "next song",
         "next track",
@@ -1537,6 +1615,9 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             crate::system::parse_key_speech(request).map(Proposal::PressKey)
         }
         "click_element" => {
+            if let Some(target) = first_video_request(request) {
+                return Some(Proposal::Click(target));
+            }
             let name = [
                 "click on ", "click ", "press ", "tap ", "select ", "choose ", "pick ",
             ]
@@ -2601,6 +2682,33 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn clicks_first_video_instead_of_searching_for_it() {
+        assert_eq!(route("Play the first video"), Some("click_element"));
+        assert_eq!(route("play first video on YouTube"), Some("click_element"));
+        assert_eq!(route("Watch the top result"), Some("click_element"));
+        assert_eq!(route("Put on the first video please"), Some("click_element"));
+        assert_eq!(
+            literal_proposal("click_element", "Play the first video"),
+            Some(Proposal::Click("first video".into()))
+        );
+        assert_eq!(
+            literal_proposal("click_element", "Play the top video on YouTube"),
+            Some(Proposal::Click("first video".into()))
+        );
+        assert_eq!(literal_proposal("play_music", "Play the first video"), None);
+        assert_eq!(literal_proposal("play_music", "Play the top result"), None);
+        assert_eq!(route("Play Shape of You"), Some("play_music"));
+        assert_eq!(
+            literal_proposal("play_music", "Play Shape of You"),
+            Some(Proposal::PlayMusic("Shape of You".into()))
+        );
+        let chain = split_command_chain("Go to YouTube and play the first video");
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[1], "play the first video");
+        assert_eq!(route(&chain[1]), Some("click_element"));
+        assert_eq!(route("Play the first video game"), Some("play_music"));
+    }
     #[test]
     fn routes_explicit_requests_without_defaulting_to_calculator() {
         assert_eq!(

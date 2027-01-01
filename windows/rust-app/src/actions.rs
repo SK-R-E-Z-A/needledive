@@ -1140,7 +1140,59 @@ fn last_click_clause(name: &str) -> Option<String> {
     clause
 }
 
+/// True for positional click targets such as "first video" produced by
+/// "play the first video" or "click the first result".
+fn is_first_video_query(name: &str) -> bool {
+    matches!(
+        norm(name).as_str(),
+        "first video"
+            | "the first video"
+            | "top video"
+            | "the top video"
+            | "first result"
+            | "the first result"
+            | "top result"
+            | "the top result"
+            | "first one"
+            | "the first one"
+            | "video one"
+            | "number one video"
+            | "first video result"
+            | "first video link"
+    )
+}
+
+/// Clicks the first video entry on the page already open in the browser.
+/// Retries briefly because a page opened by an earlier command in a chain may
+/// still be loading.
+fn click_first_video() -> Result<String, String> {
+    let mut last = "No video found on the open page.".to_owned();
+    for attempt in 0..6 {
+        match run_uia("first_video", "", "") {
+            Ok(v) => {
+                let msg = v
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Done")
+                    .to_owned();
+                if v.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                    return Ok(msg);
+                }
+                last = msg;
+            }
+            Err(e) => last = e,
+        }
+        if attempt < 5 {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+    }
+    Err(format!("Could not play the first video: {last}"))
+}
+
 pub fn click_element(name: &str) -> Result<String, String> {
+    if is_first_video_query(name) {
+        return click_first_video();
+    }
     let primary = click_element_once(name);
     if primary.is_ok() {
         return primary;
@@ -1597,6 +1649,16 @@ mod tests {
             ),
             None
         );
+    }
+    #[test]
+    fn recognizes_positional_first_video_queries() {
+        assert!(is_first_video_query("first video"));
+        assert!(is_first_video_query("The first video"));
+        assert!(is_first_video_query("top result"));
+        assert!(is_first_video_query("first result"));
+        assert!(!is_first_video_query("Shape of You"));
+        assert!(!is_first_video_query("first video games"));
+        assert!(!is_first_video_query("first"));
     }
     #[test]
     fn browser_aliases_require_an_installed_browser() {

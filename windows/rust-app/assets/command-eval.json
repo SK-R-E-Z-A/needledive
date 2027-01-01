@@ -662,24 +662,42 @@
     "text": "Type C and click enter",
     "kind": "chain",
     "steps": [
-      { "kind": "type_text", "argument": "C" },
-      { "kind": "press_key", "argument": "enter" }
+      {
+        "kind": "type_text",
+        "argument": "C"
+      },
+      {
+        "kind": "press_key",
+        "argument": "enter"
+      }
     ]
   },
   {
     "text": "Type C and then click enter",
     "kind": "chain",
     "steps": [
-      { "kind": "type_text", "argument": "C" },
-      { "kind": "press_key", "argument": "enter" }
+      {
+        "kind": "type_text",
+        "argument": "C"
+      },
+      {
+        "kind": "press_key",
+        "argument": "enter"
+      }
     ]
   },
   {
     "text": "Open Notepad then type hello world",
     "kind": "chain",
     "steps": [
-      { "kind": "open_application", "argument": "Notepad" },
-      { "kind": "type_text", "argument": "hello world" }
+      {
+        "kind": "open_application",
+        "argument": "Notepad"
+      },
+      {
+        "kind": "type_text",
+        "argument": "hello world"
+      }
     ]
   },
   {
@@ -696,8 +714,14 @@
     "text": "Type rock and roll and click enter",
     "kind": "chain",
     "steps": [
-      { "kind": "type_text", "argument": "rock and roll" },
-      { "kind": "press_key", "argument": "enter" }
+      {
+        "kind": "type_text",
+        "argument": "rock and roll"
+      },
+      {
+        "kind": "press_key",
+        "argument": "enter"
+      }
     ]
   },
   {
@@ -825,5 +849,34 @@
   {
     "text": "Shut down the computer",
     "kind": "none"
+  },
+  {
+    "text": "Play the first video",
+    "kind": "click_element",
+    "argument": "first video"
+  },
+  {
+    "text": "Play the top video on YouTube",
+    "kind": "click_element",
+    "argument": "first video"
+  },
+  {
+    "text": "Watch the top result",
+    "kind": "click_element",
+    "argument": "first video"
+  },
+  {
+    "text": "Go to YouTube and play the first video",
+    "kind": "chain",
+    "steps": [
+      {
+        "kind": "open_website",
+        "argument": "youtube.com"
+      },
+      {
+        "kind": "click_element",
+        "argument": "first video"
+      }
+    ]
   }
 ]

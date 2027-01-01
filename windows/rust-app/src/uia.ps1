@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("list", "click", "type", "form_fields", "fill")]
+    [ValidateSet("list", "click", "first_video", "type", "form_fields", "fill")]
     [string]$Mode,
     [string]$TargetName = "",
     [string]$InputText = "",
@@ -222,6 +222,73 @@ if ($Mode -eq "list") {
 }
 
 $query = Normalize-Text $TargetName
+
+if ($Mode -eq "first_video") {
+    $navNames = @(
+        "home", "shorts", "subscriptions", "you", "history", "playlists", "watch later",
+        "liked videos", "your videos", "downloads", "explore", "trending", "music",
+        "gaming", "news", "sport", "sports", "library", "settings", "sign in", "sign up",
+        "help", "send feedback", "terms", "privacy", "policy", "contact", "about",
+        "press", "copyright", "creators", "advertise", "developers",
+        "more from youtube", "youtube premium", "youtube music", "youtube kids",
+        "show more", "show less", "skip to content", "skip navigation", "search",
+        "voice search", "create", "notifications", "upload", "sign in to youtube",
+        "movies tv", "live", "live now", "shorts feed", "youtube home", "back",
+        "forward", "reload", "close"
+    )
+    $linkCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Hyperlink
+    )
+    $allLinks = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $linkCond)
+    $linkLimit = [Math]::Min($allLinks.Count, 900)
+    $cands = @()
+    for ($i = 0; $i -lt $linkLimit; $i++) {
+        $el = $allLinks.Item($i)
+        try {
+            if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) { continue }
+            $name = ([string]$el.Current.Name).Trim()
+            if ($name.Length -lt 4) { continue }
+            if ($navNames -contains (Normalize-Text $name)) { continue }
+            $rect = $el.Current.BoundingRectangle
+            if ([double]::IsInfinity($rect.X) -or [double]::IsInfinity($rect.Y) -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
+            $strong = ($name -match '(?i)\bviews?\b') -or ($name -match '(?i)\b(second|minute|hour|day|week|month|year)s?\s+ago\b') -or ($name -match '\d{1,2}:\d{2}')
+            $cands += [PSCustomObject]@{ el = $el; name = $name; top = [int][Math]::Round($rect.Y); left = [int][Math]::Round($rect.X); strong = $strong }
+        } catch { continue }
+    }
+    $picked = $null
+    $strongCands = @($cands | Where-Object { $_.strong } | Sort-Object top, left)
+    if ($strongCands.Count -gt 0) {
+        $picked = $strongCands[0]
+    } else {
+        $longCands = @($cands | Where-Object { $_.name.Length -ge 12 } | Sort-Object top, left)
+        if ($longCands.Count -gt 0) { $picked = $longCands[0] }
+    }
+    if ($null -eq $picked) {
+        Write-Output (@{ ok = $false; message = "No video link found in $winTitle. Open the videos in your browser first." } | ConvertTo-Json -Compress)
+        exit 0
+    }
+    $el = $picked.el
+    $label = $picked.name
+    if ($label.Length -gt 70) { $label = $label.Substring(0, 70) + "..." }
+    try {
+        $pat = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
+            $pat.Invoke()
+        } elseif ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {
+            $pat.Select()
+        } else {
+            $rect = $el.Current.BoundingRectangle
+            $cx = [int]($rect.X + $rect.Width / 2)
+            $cy = [int]($rect.Y + $rect.Height / 2)
+            [WinUiaHelper]::ClickAt($cx, $cy)
+        }
+        Write-Output (@{ ok = $true; message = "Playing '$label' in $winTitle." } | ConvertTo-Json -Compress)
+    } catch {
+        Write-Output (@{ ok = $false; message = "Could not play '$label': $($_.Exception.Message)" } | ConvertTo-Json -Compress)
+    }
+    exit 0
+}
 
 if ($Mode -eq "click") {
     if (-not $query) {
