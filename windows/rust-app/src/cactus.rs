@@ -687,6 +687,9 @@ fn route(request: &str) -> Option<&'static str> {
         || starts("go back a")
         || starts("go to next")
         || starts("go to previous")
+        || starts("go to the next")
+        || starts("go to the previous")
+        || starts("go to the prev")
         || starts("move to next")
         || starts("move to previous")
         || starts("move to the next")
@@ -727,6 +730,9 @@ fn route(request: &str) -> Option<&'static str> {
         || (starts("bring") && (has("front") || has("to front") || has("to the front")))
     {
         return Some("focus_window");
+    }
+    if (starts("make") || starts("set")) && (has("full screen") || has("fullscreen")) {
+        return Some("resize_window");
     }
     if starts("snap")
         || ((starts("put") || starts("move") || starts("send"))
@@ -1542,9 +1548,20 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             } else {
                 name
             };
-            let name = name.trim_end_matches(['.', ',', '?', '!']).trim();
+            let mut name = name.trim_end_matches(['.', ',', '?', '!']).trim();
+            loop {
+                let lower = name.to_ascii_lowercase();
+                match [" window", " windows", " app", " application", " program"]
+                    .iter()
+                    .find(|s| lower.ends_with(*s) && name.len() > s.len())
+                {
+                    Some(s) => name = name[..name.len() - s.len()].trim_end(),
+                    None => break,
+                }
+            }
             match normalized(name).as_str() {
-                "" | "it" | "anything" | "something" | "that" | "app" | "application" => None,
+                "" | "it" | "anything" | "something" | "that" | "app" | "application" | "window"
+                | "this" | "current" | "active" => None,
                 _ if name.contains([',', ';', '\n']) => None,
                 _ => Some(Proposal::Close(name.to_owned())),
             }
@@ -1564,6 +1581,26 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
                     _ => Some(t.to_owned()),
                 }
             };
+            for verb in ["make ", "set "] {
+                if let Some(rest) = after(verb) {
+                    for suffix in [" full screen", " fullscreen"] {
+                        let head = rest
+                            .len()
+                            .checked_sub(suffix.len())
+                            .and_then(|cut| rest.get(..cut))
+                            .filter(|_| {
+                                rest.get(rest.len().saturating_sub(suffix.len())..)
+                                    .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+                            });
+                        if let Some(head) = head {
+                            return Some(Proposal::Resize {
+                                target: normalize_target(head),
+                                action: "maximize".into(),
+                            });
+                        }
+                    }
+                }
+            }
             for verb in ["snap ", "move ", "put ", "send "] {
                 if let Some(rest) = after(verb) {
                     if let Some((target, placement)) = parse_placement(rest) {
@@ -1740,6 +1777,14 @@ fn literal_proposal(kind: &str, request: &str) -> Option<Proposal> {
             ]
             .iter()
             .find_map(|p| after(p))?;
+            let spoken_dots = url.split_whitespace().any(|w| w.eq_ignore_ascii_case("dot"));
+            let url = if spoken_dots {
+                url.split_whitespace()
+                    .map(|w| if w.eq_ignore_ascii_case("dot") { "." } else { w })
+                    .collect::<String>()
+            } else {
+                url.to_owned()
+            };
             let url = url.trim_end_matches(['.', ',', '?', '!']);
             if url.is_empty() || url.contains(' ') {
                 return None;

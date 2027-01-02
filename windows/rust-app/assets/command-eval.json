@@ -878,5 +878,178 @@
         "argument": "first video"
       }
     ]
+  },
+  {
+    "text": "Fire up Notepad",
+    "kind": "open_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Kick off Spotify",
+    "kind": "open_application",
+    "argument": "Spotify"
+  },
+  {
+    "text": "Get me Chrome",
+    "kind": "open_application",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Open the calc",
+    "kind": "open_application"
+  },
+  {
+    "text": "Minimize Chrome",
+    "kind": "resize_window",
+    "argument": "minimize"
+  },
+  {
+    "text": "Make Chrome full screen",
+    "kind": "resize_window",
+    "argument": "maximize"
+  },
+  {
+    "text": "Snap Chrome to the left",
+    "kind": "resize_window",
+    "argument": "left"
+  },
+  {
+    "text": "Quit Spotify",
+    "kind": "close_application",
+    "argument": "Spotify"
+  },
+  {
+    "text": "Shut the Notepad window",
+    "kind": "close_application",
+    "argument": "Notepad"
+  },
+  {
+    "text": "Go to github.com",
+    "kind": "open_website",
+    "argument": "github.com"
+  },
+  {
+    "text": "Visit wikipedia dot org",
+    "kind": "open_website",
+    "argument": "wikipedia.org"
+  },
+  {
+    "text": "Scroll down a bit",
+    "kind": "scroll_screen",
+    "argument": "down"
+  },
+  {
+    "text": "Hit enter",
+    "kind": "press_key"
+  },
+  {
+    "text": "Press escape",
+    "kind": "press_key"
+  },
+  {
+    "text": "Type hello there",
+    "kind": "type_text",
+    "argument": "hello there"
+  },
+  {
+    "text": "Paste that",
+    "kind": "paste_clipboard"
+  },
+  {
+    "text": "Copy this",
+    "kind": "copy_clipboard"
+  },
+  {
+    "text": "Mute the sound",
+    "kind": "volume_control",
+    "argument": "mute"
+  },
+  {
+    "text": "Turn the volume up",
+    "kind": "volume_control",
+    "argument": "up"
+  },
+  {
+    "text": "Louder please",
+    "kind": "volume_control",
+    "argument": "up"
+  },
+  {
+    "text": "Pause the video",
+    "kind": "media_control",
+    "argument": "play_pause"
+  },
+  {
+    "text": "Play the next song",
+    "kind": "media_control",
+    "argument": "next"
+  },
+  {
+    "text": "Skip this song",
+    "kind": "media_control",
+    "argument": "next"
+  },
+  {
+    "text": "Go to the previous song",
+    "kind": "media_control",
+    "argument": "previous"
+  },
+  {
+    "text": "Lock my screen",
+    "kind": "lock_pc"
+  },
+  {
+    "text": "Remind me to drink water in twenty minutes",
+    "kind": "remind_me"
+  },
+  {
+    "text": "Set a timer for ten minutes",
+    "kind": "remind_me"
+  },
+  {
+    "text": "Undo that",
+    "kind": "undo_action"
+  },
+  {
+    "text": "What's on my screen",
+    "kind": "read_screen"
+  },
+  {
+    "text": "Read what's on the screen",
+    "kind": "read_screen"
+  },
+  {
+    "text": "Switch to Chrome",
+    "kind": "focus_window",
+    "argument": "Chrome"
+  },
+  {
+    "text": "Open my project folder",
+    "kind": "open_project"
+  },
+  {
+    "text": "Turn off the Wi-Fi",
+    "kind": "none"
+  },
+  {
+    "text": "Fill out this form",
+    "kind": "fill_form"
+  },
+  {
+    "text": "My phone number is 555 0100",
+    "kind": "update_profile"
+  },
+  {
+    "text": "Remember that the deadline is Friday",
+    "kind": "remember_fact"
+  },
+  {
+    "text": "Click Submit",
+    "kind": "click_element",
+    "argument": "Submit"
+  },
+  {
+    "text": "Hey can you click the save button",
+    "kind": "click_element"
   }
 ]

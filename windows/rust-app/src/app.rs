@@ -1,11 +1,12 @@
 use crate::{
     actions, audio,
     cactus::{self, Cactus, Proposal},
+    dialog,
     learning::{Learning, Term},
     memory::Memory,
     models,
     profile::Profile,
-    screen, system, theme, tray, vlm, win,
+    screen, system, theme, tray, vlm, voice_log, voice_out, win,
 };
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
@@ -18,10 +19,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Logical size of the floating orb window.
-const ORB_WINDOW: f32 = 100.0;
-/// Gap in logical points between the orb window and the screen work-area edge.
-const ORB_MARGIN: f32 = 12.0;
+/// Logical size of the floating orb window. Larger than the orb itself so its red aura has room.
+const ORB_WINDOW: f32 = 128.0;
+/// Width of the centred content column in the full window.
+const TAB_COLUMN: f32 = 860.0;
+/// Gap in logical points between the orb window and the screen work-area edge. The window now
+/// has room for the aura around the orb, so no gap keeps the orb where it was before.
+const ORB_MARGIN: f32 = 0.0;
 /// Speech-language presets offered in Settings (blank = auto-detect).
 const SPEECH_LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
@@ -204,6 +208,8 @@ struct Settings {
     start_with_windows: bool,
     sounds_enabled: bool,
     toasts_enabled: bool,
+    /// Speak short replies (status lines, confirmation questions) with the Windows voice.
+    spoken_replies: bool,
     music_service: String,
     /// "cactus" (default Whistle) or "tinyasr".
     speech_backend: String,
@@ -240,6 +246,7 @@ impl Default for Settings {
             start_with_windows: false,
             sounds_enabled: true,
             toasts_enabled: true,
+            spoken_replies: true,
             music_service: "youtube".into(),
             speech_backend: "cactus".into(),
             tinyasr_model: String::new(),
@@ -274,7 +281,9 @@ pub fn startup_viewport() -> egui::ViewportBuilder {
         return egui::ViewportBuilder::default();
     }
     match settings.startup_mode {
-        StartupMode::Full => egui::ViewportBuilder::default(),
+        StartupMode::Full => egui::ViewportBuilder::default()
+            .with_inner_size([960.0, 700.0])
+            .with_min_inner_size([720.0, 520.0]),
         StartupMode::Orb => egui::ViewportBuilder::default()
             .with_decorations(false)
             .with_resizable(false)
@@ -304,6 +313,8 @@ enum Event {
     MicTest(Result<String, String>),
     Update(Result<Option<String>, String>),
     TinyAsr(Result<String, String>),
+    /// Step timings for the voice request that follows it.
+    VoiceTiming(voice_log::Timing),
 }
 enum Pending {
     Action(Proposal),
@@ -360,6 +371,14 @@ pub struct App {
     memory_current_only: bool,
     command: String,
     pending: Option<Pending>,
+    /// Spoken replies; stopped by "stop" or when the microphone starts.
+    speaker: voice_out::Speaker,
+    /// A question waiting for an answer, e.g. "Which app should I close?".
+    clarify: Option<dialog::Clarify>,
+    /// The app named by the last open or focus, used for "close it".
+    last_target: Option<String>,
+    /// Step timings of the last voice request, shown on the Voice tab.
+    last_timing: Option<voice_log::Timing>,
     file_path: String,
     editor: String,
     loaded_file: Option<PathBuf>,
@@ -471,6 +490,10 @@ impl App {
             memory_current_only: false,
             command: String::new(),
             pending: None,
+            speaker: voice_out::Speaker::default(),
+            clarify: None,
+            last_target: None,
+            last_timing: None,
             file_path: String::new(),
             editor: String::new(),
             loaded_file: None,
@@ -888,6 +911,90 @@ impl App {
             }
         }
     }
+    /// Opens the chosen microphone. When that device is unplugged or renamed, falls back to
+    /// the system default and says so, so a missing device never silently stops listening.
+    fn open_mic(&self, config: audio::EndpointConfig) -> Result<(audio::Capture, bool), String> {
+        let chosen = self.settings.input_device.trim();
+        match audio::start_with_config_device(config, Some(chosen)) {
+            Ok(capture) => Ok((capture, false)),
+            Err(e) if !chosen.is_empty() && e.contains("was not found") => {
+                audio::start_with_config_device(config, None).map(|c| (c, true))
+            }
+            Err(e) => Err(e),
+        }
+    }
+    /// Speaks a short reply when spoken replies are on.
+    fn say(&mut self, text: &str) {
+        if self.settings.spoken_replies {
+            self.speaker.say(text);
+        }
+    }
+    /// Asks the user which target a bare verb such as "close" applies to.
+    fn ask_target(&mut self, verb: &str) {
+        let question = dialog::question(verb);
+        self.status = question.clone();
+        self.say(&question);
+        self.clarify = Some(dialog::Clarify {
+            verb: verb.to_owned(),
+        });
+    }
+    /// Handles spoken follow-ups before a command is interpreted: stop, yes/no for a pending
+    /// confirmation, answers to a question, and pronouns such as "close it". Returns true when
+    /// the utterance was handled here.
+    fn answer_dialog(&mut self, cleaned: &str, text: &str) -> bool {
+        if dialog::is_stop(cleaned) {
+            // Stopping also declines a pending confirmation: nothing runs unless it is confirmed.
+            self.speaker.stop();
+            self.clarify = None;
+            if self.pending.take().is_some() {
+                self.stop_routine("canceled");
+                self.status = "Stopped · nothing was run".into();
+            } else {
+                self.status = "Stopped".into();
+            }
+            return true;
+        }
+        if self.pending.is_some() {
+            if dialog::is_yes(cleaned) {
+                if let Some(p) = self.pending.take() {
+                    self.confirm(p);
+                }
+                return true;
+            }
+            if dialog::is_no(cleaned) {
+                self.pending = None;
+                self.stop_routine("canceled");
+                self.status = "Canceled".into();
+                self.say("Canceled.");
+                return true;
+            }
+        }
+        if let Some(clarify) = self.clarify.take() {
+            let answer = text.trim().trim_end_matches(['.', ',', '?', '!']);
+            if !answer.is_empty() {
+                let command = dialog::complete(&clarify.verb, answer);
+                self.transcript = command.clone();
+                self.interpret(command);
+                return true;
+            }
+        }
+        if let Some(verb) = dialog::referent_verb(cleaned) {
+            match self.last_target.clone() {
+                Some(target) => {
+                    let command = dialog::complete(verb, &target);
+                    self.transcript = command.clone();
+                    self.interpret(command);
+                }
+                None => self.ask_target(verb),
+            }
+            return true;
+        }
+        if let Some(verb) = dialog::bare_verb(cleaned) {
+            self.ask_target(verb);
+            return true;
+        }
+        false
+    }
     fn listen(&mut self) {
         if let Some(capture) = self.capture.take() {
             match capture.finish() {
@@ -909,8 +1016,11 @@ impl App {
                         "Transcribing and interpreting…".into()
                     };
                     std::thread::spawn(move || {
+                        let started = Instant::now();
+                        let mut transcribe_ms = 0;
                         let result = (|| {
                             let heard = cactus.transcribe(wav.path(), &keywords, &language)?;
+                            transcribe_ms = started.elapsed().as_millis();
                             let learned = learning.apply(&heard);
                             let text = actions::correct_voice_app(&learned);
                             if dictate {
@@ -937,7 +1047,14 @@ impl App {
                             };
                             Ok((heard, text, proposal))
                         })();
+                        let understand_ms = started.elapsed().as_millis().saturating_sub(transcribe_ms);
+                        let proposed = matches!(&result, Ok((_, _, Some(_))));
                         drop(wav);
+                        let _ = tx.send(Event::VoiceTiming(voice_log::Timing {
+                            transcribe_ms,
+                            understand_ms,
+                            proposed,
+                        }));
                         let _ = tx.send(Event::Voice(result));
                     });
                 }
@@ -948,8 +1065,10 @@ impl App {
             }
         } else if !self.busy {
             self.wake_capture = None;
-            match audio::start_with_config_device(self.endpoint_config(), Some(&self.settings.input_device)) {
-                Ok(c) => {
+            let config = self.endpoint_config();
+            match self.open_mic(config) {
+                Ok((c, fell_back)) => {
+                    self.speaker.stop();
                     self.capture = Some(c);
                     if self.settings.sounds_enabled {
                         system::beep(system::Beep::Start);
@@ -959,6 +1078,9 @@ impl App {
                     } else {
                         "Listening · click to send".into()
                     };
+                    if fell_back {
+                        self.status.push_str(" · chosen microphone not found, using the default");
+                    }
                 }
                 Err(e) => {
                     self.status = format!("Microphone: {e}");
@@ -966,6 +1088,12 @@ impl App {
                 }
             }
         }
+    }
+    /// Typed commands get the same understanding as spoken ones: learned
+    /// corrections first, then misheard-verb and app-name recovery.
+    fn understand_typed(&self, text: &str) -> String {
+        let learned = self.learning.apply(text);
+        actions::correct_voice_app(&learned)
     }
     fn interpret(&mut self, text: String) {
         if text.trim().is_empty() || self.busy {
@@ -1023,6 +1151,11 @@ impl App {
                     Ok(text) => format!("Microphone test heard: {text}"),
                     Err(e) => format!("Microphone test failed: {e}"),
                 };
+                continue;
+            }
+            if let Event::VoiceTiming(timing) = event {
+                voice_log::append(&self.root, &timing);
+                self.last_timing = Some(timing);
                 continue;
             }
             if let Event::Update(result) = event {
@@ -1109,6 +1242,10 @@ impl App {
                                     None
                                 }
                             });
+                        if matched.is_some() {
+                            // Barge-in: the wake word interrupts any spoken reply.
+                            self.speaker.stop();
+                        }
                         if self.awaiting_command {
                             self.awaiting_command =
                                 self.continuous_active && self.wake_active;
@@ -1154,7 +1291,7 @@ impl App {
             }
             self.busy = false;
             match event {
-                Event::TinyAsr(_) => {}
+                Event::TinyAsr(_) | Event::VoiceTiming(_) => {}
                 Event::Voice(Ok((heard, text, action))) => {
                     self.heard = heard.clone();
                     self.transcript = text.clone();
@@ -1165,7 +1302,9 @@ impl App {
                     let cleaned = cactus::clean_command(&text)
                         .trim_end_matches(['.', ',', '?', '!'])
                         .to_lowercase();
-                    if self.dictating {
+                    if !self.dictating && self.answer_dialog(&cleaned, &text) {
+                        // Answered as a follow-up (stop, yes/no, question or pronoun).
+                    } else if self.dictating {
                         self.dictating = false;
                         if text.trim().is_empty() {
                             if !self.continuous_active {
@@ -1305,14 +1444,27 @@ impl App {
                 if self.settings.sounds_enabled {
                     system::beep(system::Beep::Confirm);
                 }
+                let question = format!(
+                    "{}. Say yes to confirm or no to cancel.",
+                    p.label().replace('\n', " ")
+                );
+                self.say(&question);
                 self.pending = Some(Pending::Action(p));
             }
             None => {
-                let outcome = "No supported action identified".to_owned();
+                let heard = self.transcript.trim().to_owned();
+                let outcome = if heard.is_empty() {
+                    "No supported action identified".to_owned()
+                } else {
+                    format!(
+                        "Didn’t catch a command in “{heard}”. Try “open Notepad”, “close Chrome”, “scroll down”, “play <song>” or “type <text>”."
+                    )
+                };
                 self.push_history(None, outcome.clone(), false);
                 if self.routine_running.is_some() {
                     self.stop_routine(&outcome);
                 } else {
+                    self.say(&outcome);
                     self.status = outcome;
                 }
             }
@@ -1372,6 +1524,7 @@ impl App {
                 let r = actions::open_application(&name);
                 succeeded = r.is_ok();
                 if succeeded {
+                    self.last_target = Some(name.clone());
                     self.push_undo(UndoOp::Opened(name));
                 }
                 self.report(r);
@@ -1380,6 +1533,7 @@ impl App {
                 let r = actions::close_application(&name);
                 succeeded = r.is_ok();
                 if succeeded {
+                    self.last_target = None;
                     self.push_undo(UndoOp::Closed(name));
                 }
                 self.report(r);
@@ -1457,6 +1611,9 @@ impl App {
             Proposal::Focus(name) => {
                 let r = actions::focus_window(&name);
                 succeeded = r.is_ok();
+                if succeeded {
+                    self.last_target = Some(name.clone());
+                }
                 self.report(r);
             }
             Proposal::Undo => match self.undo_stack.pop() {
@@ -1624,6 +1781,8 @@ impl App {
         if self.settings.toasts_enabled && self.compact && succeeded {
             system::toast("NeedleDive", &self.status);
         }
+        let reply = self.status.clone();
+        self.say(&reply);
         self.advance_routine();
     }
     fn push_undo(&mut self, op: UndoOp) {
@@ -2045,26 +2204,74 @@ impl App {
                 if response.secondary_clicked() {
                     self.orb_menu(ctx);
                 }
-                let center = egui::pos2(rect.center().x, rect.top() + 46.5);
+                // The orb sits in the middle of the window so the aura has room on every side;
+                // the caption sits just under it.
+                let center = rect.center();
                 let caption = self.orb_state_caption();
                 let hover = response.hovered() && !response.dragged();
-                self.paint_orb(&ui.painter_at(rect), center, 40.0, 80.0, Some(caption), hover);
+                let painter = ui.painter_at(rect);
+                // The Voice tab's red aura, scaled to this window: it starts at the orb's edge and
+                // fades out by the window's edge.
+                let strength = self.aura_strength(self.started.elapsed().as_secs_f32());
+                painter.add(theme::glow(
+                    center,
+                    40.0,
+                    ORB_WINDOW * 0.5,
+                    theme::ACCENT,
+                    0.6 * strength,
+                ));
+                self.paint_orb(&painter, center, 40.0, 80.0, Some(caption), hover);
             });
         ctx.request_repaint_after(Duration::from_millis(33));
     }
-    fn voice_orb_ui(&mut self, ui: &mut egui::Ui, size: f32) {
+    /// Whether the orb is busy: capturing, transcribing or in a background listening loop.
+    fn orb_active(&self) -> bool {
+        self.capture.is_some()
+            || self.busy
+            || self.wake_busy
+            || self.continuous_active
+            || self.wake_active
+    }
+    /// How strongly the red aura glows, shared by the Voice tab and the floating orb: brighter
+    /// while the orb is active, and breathing gently so it reads as energy rather than a halo.
+    fn aura_strength(&self, elapsed: f32) -> f32 {
+        let active = self.orb_active();
+        let level = if self.capture.is_some() || self.busy || self.wake_busy {
+            1.0
+        } else if active {
+            0.6
+        } else {
+            0.38
+        };
+        let breathe = 0.85 + 0.15 * (elapsed * if active { 2.4 } else { 1.1 }).sin();
+        level * breathe
+    }
+    fn voice_orb_ui(&mut self, ui: &mut egui::Ui, size: f32, aura: egui::layers::ShapeIdx) {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
         if response.clicked() && !self.busy {
             self.listen();
         }
-        self.paint_orb(
-            &ui.painter_at(rect),
-            rect.center(),
-            size * 0.40,
-            size * 0.76,
-            None,
-            false,
+        let elapsed = self.started.elapsed().as_secs_f32();
+        let active = self.orb_active();
+        // The orb emits a red aura into the glass behind it.
+        let strength = self.aura_strength(elapsed);
+        ui.painter().set(
+            aura,
+            egui::Shape::Vec(vec![
+                theme::aura(rect.center(), size * 1.6, theme::ACCENT, 0.40 * strength),
+                theme::aura(rect.center(), size * 0.85, theme::ACCENT_HOT, 0.34 * strength),
+            ]),
         );
+        let painter = ui.painter_at(rect);
+        theme::dial(&painter, rect.center(), size * 0.47, elapsed, active);
+        self.paint_orb(&painter, rect.center(), size * 0.40, size * 0.76, None, false);
+    }
+    fn autonomy_label(&self) -> &'static str {
+        match self.settings.autonomy {
+            0 => "Manual",
+            1 => "Auto",
+            _ => "Full",
+        }
     }
     fn setup_ui(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
@@ -2078,7 +2285,7 @@ impl App {
             ui.add_space(8.0);
             ui.label("Speech (Whistle), commands (Needle), Windows UI Automation, and OCR work without any extra download.");
             ui.add_space(16.0);
-            ui.group(|ui| {
+            theme::plate(ui, |ui| {
                 ui.set_max_width(540.0);
                 ui.label(RichText::new("Optional visual model (VLM)").strong());
                 ui.label("Default: Qwen2.5-VL-3B-Instruct Q4_K_M (~1.93 GB model + ~806 MB projector + llama-mtmd-cli runner).");
@@ -2132,15 +2339,20 @@ impl App {
         });
     }
     fn voice_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Reserved first so the orb's aura is painted behind everything else in this tab.
+        let aura = ui.painter().add(egui::Shape::Noop);
         ui.vertical_centered(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.transcript)
                     .font(egui::FontId::proportional(20.0))
-                    .desired_width(560.0)
+                    .desired_width(640.0)
                     .hint_text("Transcript appears here — edit it if words were misheard"),
             );
             if !self.heard.is_empty() && self.heard != self.transcript {
                 ui.small(format!("Microphone heard: {}", self.heard));
+            }
+            if let Some(timing) = &self.last_timing {
+                ui.small(voice_log::summary(timing));
             }
             let can_reinterpret = !self.transcript.trim().is_empty()
                 && !self.busy
@@ -2159,9 +2371,10 @@ impl App {
                 let heard = self.heard.clone();
                 let edited = self.transcript.clone();
                 self.learn_from_correction(&heard, &edited);
-                self.interpret(edited);
+                let understood = self.understand_typed(&edited);
+                self.interpret(understood);
             }
-            self.voice_orb_ui(ui, 150.0);
+            self.voice_orb_ui(ui, 176.0, aura);
             ui.label(if self.capture.is_some() {
                 if self.continuous_active {
                     "Continuous listening · stops after a pause, resumes automatically"
@@ -2211,8 +2424,12 @@ impl App {
                 });
             }
         });
-        ui.horizontal(|ui| {
-            ui.text_edit_singleline(&mut self.command);
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.command)
+                    .desired_width(260.0)
+                    .hint_text("Type a command…"),
+            );
             if ui
                 .add_enabled(
                     !self.busy && self.capture.is_none(),
@@ -2220,7 +2437,9 @@ impl App {
                 )
                 .clicked()
             {
-                self.interpret(self.command.clone());
+                let typed = self.command.clone();
+                let understood = self.understand_typed(&typed);
+                self.interpret(understood);
             }
             if ui
                 .add_enabled(
@@ -2490,8 +2709,7 @@ impl App {
                 self.pending = Some(Pending::SaveFile(path.clone(), self.editor.clone()));
             }
         }
-        ui.separator();
-        ui.label(RichText::new("Multi-step routines").strong());
+        theme::section(ui, "Multi-step routines");
         ui.small("Each line is a command run in order, e.g. “open project” then “open file README.md”. Run a saved routine by saying “run routine <name>” or with the Run button. Risky steps still follow your autonomy setting.");
         ui.horizontal(|ui| {
             ui.label("Name");
@@ -2578,8 +2796,7 @@ impl App {
             size_kb,
             self.memory.limit_mb
         ));
-        ui.separator();
-        ui.label(RichText::new("Personal profile").strong());
+        theme::section(ui, "Personal profile");
         ui.small("Stored locally in data/profile.json and only typed into forms when you ask to fill one. Say “remember my email is …”. Values are never sent to the model or added to learned vocabulary.");
         let keys = self.profile.ordered_keys();
         let mut save_profile = false;
@@ -2770,8 +2987,7 @@ impl App {
                     }
                 });
         });
-        ui.separator();
-        ui.label(RichText::new("Microphone").strong());
+        theme::section(ui, "Microphone");
         let devices = self.input_devices.clone();
         ui.horizontal(|ui| {
             let selected = if self.settings.input_device.trim().is_empty() {
@@ -2845,8 +3061,7 @@ impl App {
                 ui.small(&self.test_result);
             }
         });
-        ui.separator();
-        ui.label("Autonomy");
+        theme::section(ui, "Autonomy");
         ui.radio_value(
             &mut self.settings.autonomy,
             0,
@@ -2942,8 +3157,7 @@ impl App {
         ui.label(
             "Wake-word listening stays off unless enabled and started. A visible status and Stop control are shown whenever active.",
         );
-        ui.separator();
-        ui.label(RichText::new("Global push-to-talk hotkey").strong());
+        theme::section(ui, "Global push-to-talk hotkey");
         if ui
             .checkbox(
                 &mut self.settings.hotkey_enabled,
@@ -3165,6 +3379,12 @@ impl App {
             {
                 self.persist_settings();
             }
+            if ui
+                .checkbox(&mut self.settings.spoken_replies, "Spoken replies (Windows voice)")
+                .changed()
+            {
+                self.persist_settings();
+            }
         });
         if ui
             .checkbox(&mut self.settings.always_on_top, "Keep main window on top")
@@ -3252,8 +3472,7 @@ impl App {
             }
         });
         ui.label("Updates apply to the default model files. Custom paths remain unchanged.");
-        ui.separator();
-        ui.label(RichText::new("App updates").strong());
+        theme::section(ui, "App updates");
         ui.small(&self.update_status);
         ui.horizontal(|ui| {
             if ui
@@ -3529,11 +3748,8 @@ impl eframe::App for App {
                     threshold: self.settings.endpoint_threshold.clamp(0.002, 0.1),
                     silence_ms: self.settings.endpoint_silence_ms.clamp(500, 1100),
                 };
-                match audio::start_with_config_device(
-                    wake_cfg,
-                    Some(&self.settings.input_device),
-                ) {
-                    Ok(c) => self.wake_capture = Some(c),
+                match self.open_mic(wake_cfg) {
+                    Ok((c, _)) => self.wake_capture = Some(c),
                     Err(e) => {
                         self.wake_active = false;
                         self.status = format!("Wake microphone: {e}");
@@ -3597,52 +3813,84 @@ impl eframe::App for App {
             }
             return;
         }
+        theme::world(ctx);
         if !self.settings.setup_done {
             egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-                theme::backdrop(ui);
+                theme::glass_bar(ui);
                 ui.label(&self.status);
             });
             egui::CentralPanel::default().show(ctx, |ui| {
-                theme::backdrop(ui);
                 self.setup_ui(ui);
             });
             return;
         }
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            theme::backdrop(ui);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("NeedleDive")
-                        .size(22.0)
-                        .strong()
-                        .color(theme::ACCENT_HOT),
-                );
-                for (i, name) in ["Voice", "Workspace", "Memory", "Settings"]
-                    .iter()
-                    .enumerate()
-                {
-                    ui.selectable_value(&mut self.tab, i, *name);
-                }
-                if ui.button("Floating orb").clicked() {
-                    self.set_compact(ctx, true);
-                }
-                if self.tray.is_some() && ui.button("Hide to background").clicked() {
-                    self.enter_background(ctx);
-                }
+        egui::TopBottomPanel::top("header")
+            .exact_height(58.0)
+            .show(ctx, |ui| {
+                theme::glass_bar(ui);
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(4.0);
+                    theme::brand(ui);
+                    ui.add_space(22.0);
+                    for (i, name) in ["Voice", "Workspace", "Memory", "Settings"]
+                        .iter()
+                        .enumerate()
+                    {
+                        if theme::tab(ui, name, self.tab == i).clicked() {
+                            self.tab = i;
+                        }
+                    }
+                });
+                theme::header_seam(ui);
             });
-            theme::header_seam(ui);
-        });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            theme::backdrop(ui);
-            ui.label(&self.status);
-        });
+        egui::TopBottomPanel::bottom("status")
+            .show(ctx, |ui| {
+                theme::glass_bar(ui);
+                ui.horizontal_centered(|ui| {
+                    let busy = self.busy || self.wake_busy || self.capture.is_some();
+                    theme::status_light(ui, self.orb_state_color(), busy);
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&self.status).color(theme::STEEL_TEXT),
+                        )
+                        .truncate(),
+                    );
+                    // Right-to-left: the first widget added sits furthest right.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("AUTONOMY · {}", self.autonomy_label()))
+                                .small()
+                                .color(theme::STEEL_DIM),
+                        );
+                        ui.add_space(6.0);
+                        if self.tray.is_some() && ui.small_button("Hide to background").clicked() {
+                            self.enter_background(ctx);
+                        }
+                        if ui.small_button("Floating orb").clicked() {
+                            self.set_compact(ctx, true);
+                        }
+                    });
+                });
+            });
         egui::CentralPanel::default().show(ctx, |ui| {
-            theme::backdrop(ui);
-            egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
-                0 => self.voice_ui(ui, ctx),
-                1 => self.workspace_ui(ui),
-                2 => self.memory_ui(ui),
-                _ => self.settings_ui(ui, ctx),
+            theme::hud_corners(ui);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let full = ui.max_rect();
+                let width = full.width().min(TAB_COLUMN);
+                let left = full.center().x - width * 0.5;
+                let column = egui::Rect::from_min_size(
+                    egui::pos2(left, full.top()),
+                    egui::vec2(width, full.height()),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                    theme::plate(ui, |ui| match self.tab {
+                        0 => self.voice_ui(ui, ctx),
+                        1 => self.workspace_ui(ui),
+                        2 => self.memory_ui(ui),
+                        _ => self.settings_ui(ui, ctx),
+                    });
+                });
             });
         });
         if self.pending.is_some() {
@@ -3678,12 +3926,12 @@ impl eframe::App for App {
             }
         }
     }
-    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        // Only the compact orb uses per-pixel transparency; the full window stays opaque.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Only the compact orb uses per-pixel transparency; the full window is opaque gunmetal.
         if self.compact {
             [0.0; 4]
         } else {
-            visuals.panel_fill.to_normalized_gamma_f32()
+            theme::GUNMETAL.to_normalized_gamma_f32()
         }
     }
 }
@@ -3708,11 +3956,11 @@ mod tests {
         }
         assert_eq!(
             WORK.corner_pos(OrbCorner::TopRight, ORB_WINDOW, ORB_MARGIN),
-            egui::pos2(1920.0 - 100.0 - 12.0, 12.0)
+            egui::pos2(1920.0 - ORB_WINDOW - ORB_MARGIN, ORB_MARGIN)
         );
         assert_eq!(
             WORK.corner_pos(OrbCorner::BottomLeft, ORB_WINDOW, ORB_MARGIN),
-            egui::pos2(12.0, 1040.0 - 100.0 - 12.0)
+            egui::pos2(ORB_MARGIN, 1040.0 - ORB_WINDOW - ORB_MARGIN)
         );
     }
 
@@ -3730,7 +3978,13 @@ mod tests {
         assert_eq!(area.nearest_corner(egui::pos2(-1500.0, 600.0)), OrbCorner::BottomLeft);
         assert_eq!(area.nearest_corner(egui::pos2(-100.0, 600.0)), OrbCorner::BottomRight);
         let pos = area.corner_pos(OrbCorner::BottomRight, ORB_WINDOW, ORB_MARGIN);
-        assert_eq!(pos, egui::pos2(-112.0, 548.0));
+        assert_eq!(
+            pos,
+            egui::pos2(
+                area.x + area.w - ORB_WINDOW - ORB_MARGIN,
+                area.y + area.h - ORB_WINDOW - ORB_MARGIN
+            )
+        );
     }
 
     #[test]

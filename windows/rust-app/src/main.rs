@@ -3,6 +3,7 @@ mod actions;
 mod app;
 mod audio;
 mod cactus;
+mod dialog;
 mod eval;
 mod learning;
 mod memory;
@@ -14,6 +15,8 @@ mod theme;
 mod tinyasr_local;
 mod tray;
 mod vlm;
+mod voice_log;
+mod voice_out;
 mod win;
 
 fn self_test() -> Result<(), String> {
