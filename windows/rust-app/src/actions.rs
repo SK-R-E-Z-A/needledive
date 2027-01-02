@@ -1582,6 +1582,13 @@ mod tests {
         );
     }
     #[test]
+    fn typed_typos_get_the_same_recovery_as_speech() {
+        // Typed input runs through correct_voice_app too, so "Opne Notepad" behaves like the spoken form.
+        assert_eq!(correct_voice_app("Opne Notepad"), "Open Notepad");
+        assert_eq!(correct_voice_app("Open Notepad"), "Open Notepad");
+    }
+
+    #[test]
     fn recovers_misheard_command_verbs_and_app_names() {
         assert_eq!(canonical_command_verb("oppen"), Some("open"));
         assert_eq!(canonical_command_verb("opeen"), Some("open"));
